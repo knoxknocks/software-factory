@@ -28,10 +28,8 @@ small feature, skip it and give the builder an issue directly.
 
 ## Set up a repo
 
-Do this once per repo. The steps build the sample app, Countdown Notes (a
-countdown to a goal date with a private note for each day), using the filled-in files
-in [`sample_repo/`](sample_repo/). For your own project, write your own versions of
-those files instead of copying them.
+Do this once per repo. `install.sh` puts starter files from
+[`templates/`](templates/) into your repo; steps 6 to 9 fill them in for your project.
 
 You need [Claude Code](https://claude.com/claude-code), `git`, `python3`, and
 [`gh`](https://cli.github.com) signed in with write access to the repo. Optionally,
@@ -79,28 +77,17 @@ at pages; without it they review UI changes by reading the code.
    never overwrites a file that differs. It ends with `Done: 60 written`.
 
 6. **Write `AGENTS.md`**: your layout, setup, commands and code style. Every agent
-   reads it first. For the sample app:
-
-   ```bash
-   cp ../software-factory/sample_repo/AGENTS.md .
-   ```
-
-   For your own project, edit the installed starter: keep the sections that fit (it
-   has backend, frontend and agentic AI sections), delete the rest, and replace every
-   `<...>`. See [The starter files](#the-starter-files).
+   reads it first. Edit the starter `install.sh` added (from
+   [`templates/AGENTS.example.md`](templates/AGENTS.example.md)): replace every
+   `<...>`, and delete only the sections that don't apply, such as the agentic AI
+   section for an app without agents. Keep the general rules in the sections you
+   keep; the agents follow them. See [The starter files](#the-starter-files).
 
 7. **Make `factory/checks.sh` run your checks**: lint, tests and build, read-only and
    non-interactive. It ships failing on purpose, so nothing passes until you do this.
-   For the sample app:
-
-   ```bash
-   cp ../software-factory/sample_repo/factory/checks.sh factory/
-   ```
-
-   It runs ruff and pytest for `backend/`, `cdk synth` for `backend/infra/`, and lint,
-   types, tests and the build for `frontend/`, each only once its folder exists, so
-   the first issues can create them. For a single Python app using `uv`, it could be
-   just:
+   If the first issues will create folders such as `backend/` or `frontend/`, run each
+   folder's checks only once it exists. For a single Python app using `uv`, it could
+   be just:
 
    ```bash
    #!/usr/bin/env bash
@@ -112,19 +99,13 @@ at pages; without it they review UI changes by reading the code.
    ```
 
 8. **Fill in the lenses**: short notes telling each reviewer what matters in your
-   repo. See [Lenses](#lenses). For the sample app:
+   repo. Edit the placeholders `install.sh` added in `factory/lenses/`. See
+   [Lenses](#lenses).
 
-   ```bash
-   cp ../software-factory/sample_repo/factory/lenses/*.md factory/lenses/
-   ```
-
-9. **Write `design/requirements.md`**: what the app must do. For the sample app:
-
-   ```bash
-   cp ../software-factory/sample_repo/design/requirements.md design/
-   ```
-
-   For your own project, replace every `<...>` in the starter and number everything.
+9. **Write `design/requirements.md`**: what the app must do. Edit the starter
+   `install.sh` added (from
+   [`templates/requirements.example.md`](templates/requirements.example.md)): replace
+   every `<...>` and number everything.
    A use case goes from `- U1: <who> <does what> and <sees what result>, within
    <time>.` to `- U1: A user opens the app and sees "<n> days to <title>" within 2
    seconds.` Give the non-functional requirements numbers ("20 requests a second at
