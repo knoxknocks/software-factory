@@ -59,9 +59,49 @@ grep -q "# mine" "$R/factory/checks.sh" || fail "upgrade overwrote checks.sh"
 ! grep -q "# stale" "$R/.claude/agents/intake.md" || fail "upgrade did not refresh the agent"
 pass "upgrade keeps config/checks/lenses and refreshes the engine"
 
-# 5. unconfigured gate fails loudly
-if (cd "$R" && bash factory/checks.sh) 2>/dev/null; then fail "unconfigured checks.sh passed"; fi
-pass "unconfigured checks.sh fails"
+# 5. the installed checks.sh finds what to check. Fake tools log their calls; the
+#    script runs as the gate runs it: the main checkout's copy, inside a worktree.
+FAKE="$T/fakebin"; mkdir "$FAKE"; export CHECKS_LOG="$T/checks.log"
+cat > "$FAKE/tool" <<'SH'
+#!/usr/bin/env bash
+echo "$(basename "$0") $*" >> "$CHECKS_LOG"
+if [ -n "${FAKE_FAIL:-}" ] && [[ "$(basename "$0") $*" == *"$FAKE_FAIL"* ]]; then exit 1; fi
+SH
+chmod +x "$FAKE/tool"
+for t in uv npm pnpm npx go gofmt cargo; do ln -s tool "$FAKE/$t"; done
+I="$T/installed"; mkdir "$I"; git -C "$I" init -q; git -C "$I" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+"$HERE/install.sh" "$I" --no-labels >/dev/null   # fresh copy of the shipped checks.sh
+W="$T/work"; O="$T/origin.git"; git init -q --bare -b main "$O"
+mkdir "$W"; git -C "$W" init -q -b main; git -C "$W" remote add origin "$O"
+checks() { : > "$CHECKS_LOG"; (cd "$W" && PATH="$FAKE:$PATH" bash "$I/factory/checks.sh") >"$T/out" 2>&1; }
+logged() { grep -qxF "$1" "$CHECKS_LOG" || fail "checks.sh didn't run \`$1\` (ran: $(tr '\n' ';' < "$CHECKS_LOG"))"; }
+
+if checks; then fail "checks.sh passed with nothing to check"; fi
+grep -q "nothing to check" "$T/out" || fail "empty repo: wrong message: $(cat "$T/out")"
+
+mkdir -p "$W/backend/tests" "$W/frontend"
+printf '[project]\nname = "b"\n\n[tool.ruff]\nline-length = 100\n' > "$W/backend/pyproject.toml"
+touch "$W/backend/uv.lock" "$W/backend/tests/test_a.py" "$W/frontend/package-lock.json"
+echo '{"scripts": {"lint": "x", "test": "x", "build": "x"}}' > "$W/frontend/package.json"
+checks || fail "backend + frontend should pass: $(cat "$T/out")"
+for c in "uv sync --frozen --quiet" "uv run ruff check ." "uv run ruff format --check ." "uv run pytest -q" \
+         "npm ci --silent" "npm run lint" "npm run test" "npm run build"; do logged "$c"; done
+! grep -qE "mypy|typecheck" "$CHECKS_LOG" || fail "ran a check that isn't configured"
+
+FAKE_FAIL="ruff check" checks && fail "a failing ruff check (mid-part) passed the checks"
+FAKE_FAIL="pytest" checks && fail "a failing pytest passed the checks"
+FAKE_FAIL="npm run build" checks && fail "a failing build passed the checks"
+
+git -C "$W" add -A; git -C "$W" -c user.email=t@t -c user.name=t commit -q -m base; git -C "$W" push -q origin main
+rm "$W/frontend/package.json"
+if checks; then fail "deleting a part that's on main switched its checks off"; fi
+grep -q "frontend/package.json is on main but missing" "$T/out" || fail "missing part: wrong message: $(cat "$T/out")"
+git -C "$W" checkout -q -- frontend/package.json
+
+mkdir "$W/api"; echo '[project]' > "$W/api/pyproject.toml"
+if checks; then fail "pyproject.toml without uv.lock passed"; fi
+grep -q "api: pyproject.toml without uv.lock" "$T/out" || fail "no uv.lock: wrong message: $(cat "$T/out")"
+pass "checks.sh discovers parts, runs their checks, and fails when it should"
 
 # 6. the factory's own tests run in the installed repo
 (cd "$R" && python3 -m unittest discover -s factory/tests -q) >/dev/null 2>&1 || fail "installed factory tests failed"

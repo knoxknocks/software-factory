@@ -98,7 +98,8 @@ echo "Done: $copied written, $kept kept, $skipped skipped."
 cat <<NEXT
 
 Next steps in $TARGET:
-  1. Edit factory/checks.sh: it ships unconfigured and fails on purpose.
+  1. Review factory/checks.sh: it detects uv, npm/pnpm, CDK, Go and Rust parts and
+     runs their checks. Add services, env vars or extra steps in extra_checks().
   2. Review factory/config.json (base_branch, concurrency, auto_merge, models).
   3. Fill in AGENTS.md; add factory/lenses/*.md for repo-specific review guidance.
   4. Commit the factory files and merge them to your base branch: jobs branch from it.
