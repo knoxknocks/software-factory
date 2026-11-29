@@ -83,20 +83,26 @@ at pages; without it they review UI changes by reading the code.
    section for an app without agents. Keep the general rules in the sections you
    keep; the agents follow them. See [The starter files](#the-starter-files).
 
-7. **Make `factory/checks.sh` run your checks**: lint, tests and build, read-only and
-   non-interactive. It ships failing on purpose, so nothing passes until you do this.
-   If the first issues will create folders such as `backend/` or `frontend/`, run each
-   folder's checks only once it exists. For a single Python app using `uv`, it could
-   be just:
+7. **Review `factory/checks.sh`**: the gate every branch must pass. As installed, it
+   finds what to check each time it runs, in the repo root and in folders one level
+   down:
 
-   ```bash
-   #!/usr/bin/env bash
-   set -euo pipefail
-   uv sync --frozen --quiet
-   uv run ruff check .
-   uv run ruff format --check .
-   uv run pytest -q
-   ```
+   | It finds | It runs |
+   |---|---|
+   | `pyproject.toml` + `uv.lock` | `uv sync --frozen`; `ruff check` and `ruff format --check` if ruff is configured; `mypy` if configured; `pytest` if there are tests |
+   | `package.json` + `package-lock.json` or `pnpm-lock.yaml` | `npm ci` (or `pnpm install --frozen-lockfile`), then the `lint`, `typecheck`, `test` and `build` scripts that are defined |
+   | `cdk.json` | `cdk synth --no-lookups` |
+   | `go.mod` / `Cargo.toml` | `gofmt`, `go vet`, `go test` / `cargo fmt --check`, `clippy`, `cargo test` |
+
+   So it works in a new repo and keeps working as the first issues add `backend/` or
+   `frontend/`. It fails when it finds nothing to check, when a part that is on
+   `main` is missing on the branch (so deleting a `package.json` can't switch checks
+   off), and when a part has no lockfile. In a new repo it fails on `main` until
+   there is code; that's expected, since the gate runs on job branches.
+
+   Add what it can't guess in `extra_checks()` at the top: services the tests need,
+   environment variables, migrations, end-to-end tests. If your layout doesn't fit,
+   replace the script; it's yours, and `--upgrade` never touches it.
 
 8. **Fill in the lenses**: short notes telling each reviewer what matters in your
    repo. Edit the placeholders `install.sh` added in `factory/lenses/`. See
