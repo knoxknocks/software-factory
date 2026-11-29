@@ -74,4 +74,28 @@ for s in job gate route; do
 done
 python3 -m py_compile "$R/architect/bin/design" || fail "design does not compile"
 pass "scripts compile"
+
+# 8. sample_repo/ shows a current install: every engine file matches template/
+#    (the files a user fills in, checks.sh and the lenses, may differ)
+S="$HERE/sample_repo"
+while IFS= read -r -d '' f; do
+  rel="${f#"$HERE/template/"}"
+  case "$rel" in
+    factory/checks.sh|factory/lenses/*.md) [ "$rel" = factory/lenses/README.md ] || { [ -e "$S/$rel" ] || fail "sample_repo is missing $rel"; continue; } ;;
+  esac
+  cmp -s "$f" "$S/$rel" || fail "sample_repo/$rel differs from template/$rel: copy it over"
+done < <(find "$HERE/template" -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0)
+for f in AGENTS.md design/requirements.md design/architecture.md design/plans/001-countdown-notes.md; do
+  [ -e "$S/$f" ] || fail "sample_repo is missing $f"
+done
+for line in "/factory/jobs/" "/architect/jobs/" "/.worktrees/"; do
+  grep -qxF "$line" "$S/.gitignore" || fail "sample_repo/.gitignore lacks $line"
+done
+(cd "$HERE/template" && python3 - "$S/design/plans/001-countdown-notes.md" <<'PY') || fail "sample_repo's plan doesn't parse"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("d", "architect/bin/design")
+spec = importlib.util.spec_from_loader("d", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+m.parse_plan(open(sys.argv[1]).read())
+PY
+pass "sample_repo matches the template"
 echo "all good"

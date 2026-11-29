@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""The only writer of architect/jobs/<design-id>/design.json.
+
+A design turns design/requirements.md into changes to design/architecture.md plus a
+plan of issues (design/plans/<design-id>.md), reviewed and merged by a person as
+one pull request. Once that PR is merged, `issues` makes the GitHub issues match
+the plan, with "Depends on" links between them, but without the factory's label:
+nothing is built yet. Until you release it, a design can be revised as often as
+you like; each revision is another PR, and `issues` then updates, files and closes
+issues to match the revised plan. `release` adds the factory's label to every
+issue, and from then on the design is fixed: change it with a new design.
+
+Usage:
+  design create <slug>          new design from design/requirements.md; an optional brief on stdin; prints the id
+  design advance <id> <stage>   move a design to <stage>, or refuse
+  design answers <id>           your answers to the architect's questions, or to a BLOCKED design (stdin) → designing
+  design feedback <id>          your feedback on the design PR (stdin) → designing
+  design issues <id>            merged → issued: make the issues match the merged plan (safe to re-run)
+  design rerun <id>             merged or issued → designing on a new branch, after you edit design/ in your
+                                repo and push it; an optional note on stdin (also works on an open PR's branch)
+  design revise <id>            merged or issued → designing on a new branch, with what to change (stdin)
+  design release <id>           issued → released: label every issue for the factory
+  design status                 every design, and what it is waiting for
+
+Stages: clarify → answering → designing → review → merged → issued → released
+        (clarify → designing when the architect has no questions;
+         review → designing on feedback; merged or issued → designing on rerun or revise)
+"""
+
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+ARCHITECT = REPO / "architect"
+JOBS = ARCHITECT / "jobs"
+CONFIG = json.loads((REPO / "factory" / "config.json").read_text())
+BASE = CONFIG["base_branch"]
+QUEUE_LABEL = CONFIG["labels"]["queue"]
+
+# Files a design PR may change. Anything else is a build job's work. The
+# architect never edits design/requirements.md; a person may, by hand, on the
+# design branch, and `rerun` then redesigns around the edit.
+DESIGN_PATHS = (r"^design/architecture\.md$", r"^design/capabilities/[^/]+\.md$", r"^design/plans/[^/]+\.md$",
+                r"^design/requirements\.md$", r"^AGENTS\.md$")
+HAND_EDIT_PATHS = ["design", "AGENTS.md"]
+
+TRANSITIONS = {
+    "clarify": {"answering", "designing"},
+    "answering": {"designing"},
+    "designing": {"review"},
+    "review": {"designing", "merged"},
+    "merged": {"issued"},
+    "issued": {"released"},
+}
+SIZES = {"XS", "S", "M"}
+
+
+class Refused(Exception):
+    pass
+
+
+def die(msg):
+    print(f"design: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run(cmd, cwd=REPO, check=True):
+    res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if check and res.returncode != 0:
+        raise Refused(f"`{' '.join(cmd)}` failed: {(res.stderr or res.stdout).strip()}")
+    return res
+
+
+def gh(*args):
+    return run(["gh", *args]).stdout
+
+
+def require(cond, msg):
+    if not cond:
+        raise Refused(msg)
+
+
+# ---- Design files ----------------------------------------------------------
+
+
+def design_dir(design_id):
+    return JOBS / design_id
+
+
+def load(design_id):
+    path = design_dir(design_id) / "design.json"
+    if not path.exists():
+        die(f"no design {design_id}")
+    return json.loads(path.read_text())
+
+
+def save(design):
+    path = design_dir(design["id"]) / "design.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(design, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def all_designs():
+    if not JOBS.exists():
+        return []
+    return [load(p.name) for p in sorted(JOBS.iterdir()) if (p / "design.json").exists()]
+
+
+def first_line(path):
+    return path.read_text().split("\n", 1)[0].strip() if path.exists() else None
+
+
+def next_numbered(design, prefix):
+    k = 1
+    while (design_dir(design["id"]) / f"{prefix}-{k}.md").exists():
+        k += 1
+    return design_dir(design["id"]) / f"{prefix}-{k}.md"
+
+
+def plan_path(design, root):
+    return Path(root) / "design" / "plans" / f"{design['id']}.md"
+
+
+# ---- The plan --------------------------------------------------------------
+
+
+ISSUE_HEADING = re.compile(r"^## (I\d+): (.+)$", re.M)
+FIELD = re.compile(r"^(Requirements|Architecture|Depends on|Size|Deploy):\s*(.*)$", re.I)
+
+
+def parse_plan(text):
+    """The plan's issues, in file order. Raises Refused on any format error.
+
+    Each issue is a `## I<n>: <title>` section that starts with four field lines
+    (Requirements, Architecture, Depends on, Size), an optional fifth (Deploy), a
+    blank line, then the body.
+    """
+    heads = list(ISSUE_HEADING.finditer(text))
+    require(heads, "the plan has no `## I<n>: <title>` sections")
+    issues, ids = [], set()
+    for i, m in enumerate(heads):
+        iid, title = m.group(1), m.group(2).strip()
+        require(iid not in ids, f"{iid} appears twice in the plan")
+        ids.add(iid)
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        lines = text[m.end():end].strip("\n").split("\n")
+        fields, body_start = {}, len(lines)
+        for n, line in enumerate(lines):
+            f = FIELD.match(line.strip())
+            if not f:
+                body_start = n
+                break
+            fields[f.group(1).lower()] = f.group(2).strip()
+        for key in ("requirements", "architecture", "depends on", "size"):
+            require(fields.get(key), f"{iid} is missing its `{key.capitalize()}:` line")
+        size = fields["size"].upper()
+        require(size in SIZES, f"{iid} is size {size}: split anything bigger than M into smaller issues")
+        deps = [] if fields["depends on"].lower() in {"none", "-"} else \
+            [d.strip() for d in fields["depends on"].split(",") if d.strip()]
+        body = "\n".join(lines[body_start:]).strip()
+        require(body, f"{iid} has no description under its field lines")
+        issues.append({"id": iid, "title": title, "requirements": fields["requirements"],
+                       "architecture": fields["architecture"], "depends_on": deps,
+                       "size": size, "deploy": fields.get("deploy", ""), "body": body})
+    for issue in issues:
+        for dep in issue["depends_on"]:
+            require(dep in ids, f"{issue['id']} depends on {dep}, which isn't in the plan")
+            require(dep != issue["id"], f"{issue['id']} depends on itself")
+    return order(issues)
+
+
+def order(issues):
+    """Issues with every dependency before its dependents. Refuses a cycle."""
+    by_id = {i["id"]: i for i in issues}
+    done, out, visiting = set(), [], set()
+
+    def visit(iid):
+        if iid in done:
+            return
+        require(iid not in visiting, f"the plan's dependencies have a cycle through {iid}")
+        visiting.add(iid)
+        for dep in by_id[iid]["depends_on"]:
+            visit(dep)
+        visiting.discard(iid)
+        done.add(iid)
+        out.append(by_id[iid])
+
+    for issue in issues:
+        visit(issue["id"])
+    return out
+
+
+def issue_body(design, issue, numbers):
+    deps = ", ".join(f"#{numbers[d]}" for d in issue["depends_on"])
+    lines = [
+        issue["body"], "",
+        "---", "",
+        f"Requirements: {issue['requirements']}",
+        f"Architecture: `design/architecture.md`, {issue['architecture']}",
+        f"Plan: `design/plans/{design['id']}.md` ({issue['id']})",
+    ]
+    if issue.get("deploy"):
+        lines.append(f"Deploy: {issue['deploy']}")
+    if deps:
+        lines.append(f"Depends on: {deps}")
+    return "\n".join(lines) + "\n"
+
+
+# ---- Git and the PR ----------------------------------------------------------
+
+
+def git(design, *args, check=True):
+    return run(["git", *args], cwd=design["worktree"], check=check)
+
+
+def changed_paths(design):
+    out = git(design, "diff", "--name-only", f"origin/{BASE}...HEAD").stdout
+    return [p for p in out.splitlines() if p.strip()]
+
+
+def pr_state(design):
+    if not design["pr"]:
+        return None
+    return gh("pr", "view", str(design["pr"]), "--json", "state", "--jq", ".state").strip()
+
+
+def open_or_update_pr(design):
+    git(design, "push", "-u", "origin", design["branch"])
+    if design["pr"]:
+        return
+    summary = design_dir(design["id"]) / "design.md"
+    body = summary.read_text().split("\n", 1)[1].strip() if summary.exists() else ""
+    url = gh("pr", "create", "--base", BASE, "--head", design["branch"],
+             "--title", f"Design: {design['title']}",
+             "--body", body + "\n\nMerge to approve the design. Then run `/architect` to make the "
+             f"issues match `design/plans/{design['id']}.md`. They are built only once you "
+             f"`/architect release {design['id']}`.").strip()
+    design["pr_url"] = url
+    design["pr"] = int(url.rstrip("/").rsplit("/", 1)[1])
+
+
+# ---- Transitions -------------------------------------------------------------
+
+
+def advance(design, stage):
+    old = design["stage"]
+    require(stage in TRANSITIONS.get(old, set()), f"{design['id']}: {old} → {stage} isn't allowed")
+    folder = design_dir(design["id"])
+    if old == "clarify":
+        q = first_line(folder / "questions.md")
+        require(q and q.startswith("QUESTIONS:"), "the architect hasn't written questions.md")
+        has_questions = q.split(":", 1)[1].strip() != "0"
+        require(has_questions == (stage == "answering"),
+                "questions.md has questions: go to answering" if has_questions
+                else "questions.md has no questions: go to designing")
+    if stage == "review":
+        status = first_line(folder / "design.md")
+        require(status == "STATUS: READY", f"design.md says {status or 'nothing'}; expected STATUS: READY")
+        require(not git(design, "status", "--porcelain").stdout.strip(),
+                "the worktree has uncommitted changes: the architect must commit everything")
+        paths = changed_paths(design)
+        require(paths, "the branch changes nothing")
+        stray = [p for p in paths if not any(re.match(rx, p) for rx in DESIGN_PATHS)]
+        require(not stray, "a design may only change design/requirements.md, design/architecture.md, "
+                f"design/capabilities/*.md, design/plans/*.md and AGENTS.md; this branch also changes: {', '.join(stray)}")
+        plan = plan_path(design, design["worktree"])
+        require(plan.exists(), f"no plan at design/plans/{design['id']}.md")
+        parse_plan(plan.read_text())
+        open_or_update_pr(design)
+        # What the architect handed over, so `rerun` can show what a person changed since.
+        design["reviewed_head"] = git(design, "rev-parse", "HEAD").stdout.strip()
+    if stage == "merged":
+        require(pr_state(design) == "MERGED", f"PR #{design['pr']} isn't merged")
+    design["stage"] = stage
+    design["updated"] = now()
+    return design
+
+
+def slugify(text):
+    words = re.findall(r"[a-z0-9]+", text.lower())[:5]
+    return "-".join(words) or "design"
+
+
+def cmd_create(slug, brief):
+    require((REPO / "design" / "requirements.md").exists(),
+            "write design/requirements.md first: the architect designs from it")
+    JOBS.mkdir(parents=True, exist_ok=True)
+    numbers = [int(p.name.split("-")[0]) for p in JOBS.iterdir() if p.name[:3].isdigit()]
+    design_id = f"{max(numbers, default=0) + 1:03d}-{slugify(slug)}"
+    branch = f"architect/{design_id}"
+    worktree = REPO / ".worktrees" / f"design-{design_id}"
+    run(["git", "fetch", "origin", BASE])
+    run(["git", "worktree", "add", "-b", branch, str(worktree), f"origin/{BASE}"])
+    design_dir(design_id).mkdir()
+    if brief.strip():
+        (design_dir(design_id) / "brief.md").write_text(brief.strip() + "\n")
+    save({"id": design_id, "title": slug.strip(), "stage": "clarify", "branch": branch,
+          "worktree": str(worktree), "pr": None, "pr_url": None, "issues": {},
+          "started": now(), "updated": now()})
+    print(design_id)
+
+
+def cmd_input(design, prefix, text, allowed):
+    require(design["stage"] in allowed, f"{design['id']} is {design['stage']}, not {' or '.join(allowed)}")
+    require(text.strip(), f"no {prefix} on stdin")
+    path = next_numbered(design, prefix)
+    path.write_text(text.strip() + "\n")
+    if design["stage"] != "designing":  # a BLOCKED design takes its answer where it stands
+        design = advance(design, "designing")
+    save(design)
+    print(f"{design['id']}: designing, with {path.name}")
+
+
+def sync_actions(plan, numbers):
+    """What makes the issues match the plan: (to file, to update, to close).
+    `numbers` maps plan IDs to the issues already filed for them."""
+    ids = {i["id"] for i in plan}
+    create = [i for i in plan if i["id"] not in numbers]
+    update = [i for i in plan if i["id"] in numbers]
+    close = sorted(iid for iid in numbers if iid not in ids)
+    return create, update, close
+
+
+def cmd_issues(design):
+    if design["stage"] == "review":
+        save(advance(design, "merged"))
+    require(design["stage"] in {"merged", "issued"},
+            f"{design['id']} is {design['stage']}; merge its PR first" if design["stage"] != "released"
+            else f"{design['id']} is released: change it with a new design")
+    run(["git", "fetch", "origin", BASE])
+    rel = f"design/plans/{design['id']}.md"
+    plan = parse_plan(run(["git", "show", f"origin/{BASE}:{rel}"]).stdout)
+    numbers = dict(design["issues"])
+    _, _, close = sync_actions(plan, numbers)
+    # In dependency order, so every "Depends on" number exists when a body is written.
+    for issue in plan:
+        body = issue_body(design, issue, numbers)
+        if issue["id"] in numbers:
+            gh("issue", "edit", str(numbers[issue["id"]]), "--title", issue["title"], "--body", body)
+            print(f"{issue['id']} = #{numbers[issue['id']]} {issue['title']} (updated)")
+        else:
+            url = gh("issue", "create", "--title", issue["title"], "--body", body).strip()
+            numbers[issue["id"]] = int(url.rstrip("/").rsplit("/", 1)[1])
+            print(f"{issue['id']} → #{numbers[issue['id']]} {issue['title']} (filed)")
+        design["issues"] = numbers
+        save(design)  # after each issue, so a re-run never files one twice
+    for iid in close:
+        n = numbers.pop(iid)
+        gh("issue", "close", str(n), "--reason", "not planned", "--comment",
+           f"Removed from the plan by a revision of design {design['id']} (`{rel}`).")
+        design.setdefault("closed", {})[iid] = n
+        design["issues"] = numbers
+        save(design)
+        print(f"{iid} = #{n} closed (no longer in the plan)")
+    design["issued_base"] = run(["git", "rev-parse", f"origin/{BASE}"]).stdout.strip()
+    save(design)
+    if design["stage"] == "merged":
+        save(advance(design, "issued"))
+    print(f"{design['id']}: issued, {len(numbers)} issues; `design release {design['id']}` when the design is final")
+
+
+def hand_edit_diff(design, since):
+    return git(design, "diff", since, "HEAD", "--", *HAND_EDIT_PATHS).stdout
+
+
+def merge_or_refuse(design, ref, what):
+    res = git(design, "merge", "--no-edit", ref, check=False)
+    if res.returncode != 0:
+        conflicts = git(design, "diff", "--name-only", "--diff-filter=U").stdout.split()
+        git(design, "merge", "--abort", check=False)
+        raise Refused(f"merging {what} into {design['branch']} conflicts in {', '.join(conflicts) or 'some files'}; "
+                      f"resolve it in {design['worktree']} and commit, then run rerun again")
+
+
+def architect_version(design):
+    """The commit with the architect's last version of the design: recorded when
+    its PR was opened, or else the design branch's last commit."""
+    return design.get("reviewed_head") or git(design, "rev-parse", "HEAD").stdout.strip()
+
+
+def cmd_rerun(design, note):
+    if design["stage"] == "review" and pr_state(design) == "MERGED":
+        design = advance(design, "merged")
+        save(design)
+    if design["stage"] in {"merged", "issued"}:
+        # The usual path: the design PR is merged, the person edited design/ in their
+        # repo and pushed it. Redo the design from the base branch, on a new branch.
+        since = architect_version(design)
+        run(["git", "fetch", "origin", BASE])
+        diff = run(["git", "diff", since, f"origin/{BASE}", "--", *HAND_EDIT_PATHS]).stdout
+        require(diff.strip(), f"nothing in design/ or AGENTS.md on {BASE} differs from the architect's last "
+                "version: edit the files in your repo, commit and push them first")
+        return cmd_revise(design, rerun_text(note, diff))
+    require(design["stage"] == "review",
+            f"{design['id']} is {design['stage']}; rerun a design after its PR is opened")
+    # PR still open: edits on its branch (on GitHub, or in its worktree).
+    since = architect_version(design)
+    # 1. Uncommitted hand edits in the worktree.
+    dirty = git(design, "status", "--porcelain").stdout.splitlines()
+    if dirty:
+        paths = [line[3:] for line in dirty]
+        stray = [x for x in paths if not any(re.match(rx, x) for rx in DESIGN_PATHS)]
+        require(not stray, f"the worktree has edits outside the design files: {', '.join(stray)}")
+        git(design, "add", "--", *paths)
+        git(design, "commit", "-m", "Hand edits to the design")
+    # 2. Commits pushed to the PR branch (for example edited on GitHub).
+    git(design, "fetch", "origin", design["branch"], BASE)
+    merge_or_refuse(design, f"origin/{design['branch']}", "the PR branch")
+    # 3. Edits merged on the base branch since (for example to the requirements).
+    merge_or_refuse(design, f"origin/{BASE}", BASE)
+    diff = hand_edit_diff(design, since)
+    require(diff.strip(), "nothing in design/ or AGENTS.md changed since the architect's last version: "
+            "edit the files first, or give feedback instead")
+    path = next_numbered(design, "feedback")
+    path.write_text(rerun_text(note, diff))
+    design["stage"] = "designing"
+    design["updated"] = now()
+    save(design)
+    print(f"{design['id']}: designing, rerun with your hand edits in {path.name}")
+
+
+def rerun_text(note, diff):
+    return ("Rerun after hand edits. A person changed the design files by hand; the diff is below. "
+            "Their edits are decisions: keep them as they are, and change the rest of the design, "
+            "the plan and AGENTS.md to match.\n\n"
+            + (f"Their note: {note.strip()}\n\n" if note.strip() else "")
+            + "```diff\n" + diff.rstrip() + "\n```\n")
+
+
+def cmd_revise(design, text):
+    require(design["stage"] != "released",
+            f"{design['id']} is released and may be built: change it with a new design")
+    require(design["stage"] in {"merged", "issued"},
+            f"{design['id']} is {design['stage']}; revise a design after its PR is merged"
+            + (" (in review: give feedback instead)" if design["stage"] == "review" else ""))
+    require(text.strip(), "no revision on stdin: say what to change")
+    k = design.get("revision", 0) + 1
+    branch = f"architect/{design['id']}-r{k}"
+    worktree = REPO / ".worktrees" / f"design-{design['id']}-r{k}"
+    run(["git", "fetch", "origin", BASE])
+    run(["git", "worktree", "add", "-b", branch, str(worktree), f"origin/{BASE}"])
+    path = next_numbered(design, "feedback")
+    path.write_text(f"Revision {k}: change the merged design.\n\n{text.strip()}\n")
+    design.update({"revision": k, "branch": branch, "worktree": str(worktree),
+                   "pr": None, "pr_url": None, "stage": "designing", "updated": now()})
+    save(design)
+    print(f"{design['id']}: designing revision {k} on {branch}, with {path.name}")
+
+
+def cmd_release(design):
+    require(design["stage"] == "issued", f"{design['id']} is {design['stage']}; only an issued design can be released")
+    require(design["issues"], f"{design['id']} has no issues to release")
+    for iid, n in sorted(design["issues"].items(), key=lambda kv: kv[1]):
+        gh("issue", "edit", str(n), "--add-label", QUEUE_LABEL)
+        print(f"{iid} = #{n} labeled {QUEUE_LABEL}")
+    save(advance(design, "released"))
+    print(f"{design['id']}: released; `/factory run` builds the issues in dependency order")
+
+
+def waiting_on(design):
+    stage = design["stage"]
+    if stage == "answering":
+        return "you: answer the questions in questions.md"
+    if stage == "review":
+        state = pr_state(design)
+        if state == "MERGED":
+            return "merged: run `design issues` to file the plan"
+        if state == "CLOSED":
+            return f"PR #{design['pr']} was closed without merging"
+        return f"you: review PR #{design['pr']}, merge it or give feedback"
+    if stage == "merged":
+        return "run `design issues` to file the plan"
+    if stage == "issued":
+        return (f"you: {len(design['issues'])} issues filed, not yet built; "
+                f"`design release {design['id']}` when final, or `design revise {design['id']}`")
+    if stage == "released":
+        return f"done: {len(design['issues'])} issues released to the factory"
+    return "the architect"
+
+
+def cmd_status():
+    for d in all_designs():
+        print("\t".join([d["id"], d["stage"], f"#{d['pr']}" if d["pr"] else "-", waiting_on(d)]))
+
+
+def main(argv):
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(__doc__.strip())
+        return
+    cmd, args = argv[0], argv[1:]
+    try:
+        if cmd == "create" and len(args) == 1:
+            cmd_create(args[0], "" if sys.stdin.isatty() else sys.stdin.read())
+        elif cmd == "advance" and len(args) == 2:
+            design = advance(load(args[0]), args[1])
+            save(design)
+            print(f"{design['id']}: {design['stage']}" + (f" (PR #{design['pr']})" if design["pr"] else ""))
+        elif cmd == "answers" and len(args) == 1:
+            cmd_input(load(args[0]), "answers", sys.stdin.read(), {"answering", "designing"})
+        elif cmd == "feedback" and len(args) == 1:
+            cmd_input(load(args[0]), "feedback", sys.stdin.read(), {"review"})
+        elif cmd == "issues" and len(args) == 1:
+            cmd_issues(load(args[0]))
+        elif cmd == "rerun" and len(args) == 1:
+            cmd_rerun(load(args[0]), "" if sys.stdin.isatty() else sys.stdin.read())
+        elif cmd == "revise" and len(args) == 1:
+            cmd_revise(load(args[0]), sys.stdin.read())
+        elif cmd == "release" and len(args) == 1:
+            cmd_release(load(args[0]))
+        elif cmd == "status" and not args:
+            cmd_status()
+        else:
+            die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
+    except Refused as e:
+        die(str(e))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

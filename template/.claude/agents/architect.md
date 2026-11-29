@@ -72,6 +72,7 @@ Change these files in the worktree, and nothing else:
 - `design/capabilities/<capability>.md`, only for a capability whose detail (API
   contracts, table keys, message schemas) would make `architecture.md` too long.
 - `design/plans/<design-id>.md`: the issues that build this design.
+- Never `design/requirements.md`: only the user edits it, by hand.
 - `AGENTS.md`, only when this design brings in something the repo's conventions
   don't cover yet (see below).
 
@@ -168,6 +169,24 @@ CDK stacks, not only the documents), the plan is a migration, not a rebuild:
 - Mark with `Deploy:` every issue that must be live before the next one starts.
 - Add a Decisions entry that names the decision it replaces. Never rewrite or
   delete an old entry.
+
+### Reruns after hand edits
+
+A feedback file that starts with `Rerun after hand edits` means a person edited the
+design files themselves (`design/requirements.md`, `design/architecture.md`, a
+plan or `AGENTS.md`) and wants you to redo the design around their edits. The file
+holds their diff and maybe a note.
+
+- Their edits are decisions. Keep every edited line as they wrote it; never revert
+  or reword it.
+- Change everything else to match: the rest of `design/architecture.md` (coverage
+  table, components, flows, data, decisions), the plan's issues, and `AGENTS.md`.
+  A new or changed requirement needs coverage and, usually, issues; a removed one
+  takes its components and issues with it.
+- Record each consequence under Decisions, saying it follows from their edit.
+- If an edit contradicts another requirement or can't be built as written, don't
+  work around it: write `STATUS: BLOCKED` and say what conflicts.
+- You still never edit `design/requirements.md` yourself, even to tidy it.
 
 ### Revising a design
 

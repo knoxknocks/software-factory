@@ -1,379 +1,517 @@
 # Software factory
 
 A template that turns requirements into reviewed pull requests, using Claude Code
-agents. It has two modules that you run from Claude Code:
+agents. You install it into your own repo. It has two modules:
 
 | Module | Command | Input | Output |
 |--------|---------|-------|--------|
-| Architect | `/architect` | `design/requirements.md` | A design (`design/architecture.md`) and a plan of GitHub issues, approved by you as one pull request |
+| Architect | `/architect` | `design/requirements.md` | A design (`design/architecture.md`) and a plan of GitHub issues |
 | Builder | `/factory` | GitHub issues labeled `factory` | One reviewed pull request per issue |
 
-You can use them together or apart. For a new system or a large change, start
-with the architect: it designs the system, splits the work into issues and files
-them, and the builder builds them in dependency order. For a bug fix or a small
-feature, skip the architect and label an issue `factory` yourself.
-
 ```
-design/requirements.md
-  → /architect        questions → design PR → you merge → issues filed → you release
+you write design/requirements.md
+  → /architect        questions → design PR → you refine it → you release it
   → /factory run      per issue: intake → spec → build → checks → review → approve → PR
-  → you merge each PR (or turn on auto_merge)
+  → you merge each PR (or turn on auto_merge), and deploy
 ```
 
-Neither module deploys anything. The architect never writes code, and the builder
-can't change the requirements or the design it builds against.
+You are the architect or product owner: you write the requirements and make every
+decision. The agents draft, build and review; nothing is built until you release a
+design, and nothing is merged until you merge it. Neither module deploys anything.
+For a new system or a large change, start with the architect. For a bug fix or a
+small feature, skip it and give the builder an issue directly.
 
-## Architect: from requirements to issues
+**Contents:** [Set up a repo](#set-up-a-repo) ·
+[As the architect or product owner](#as-the-architect-or-product-owner) ·
+[As the builder's operator](#as-the-builders-operator) ·
+[Dashboard](#dashboard) · [Reference](#reference)
 
-The architect is one Claude agent (`.claude/agents/architect.md`, on Opus), driven
-by the `/architect` command and the `architect/bin/design` script. It lives in
-its own folder, `architect/`, and keeps each design's working files in
-`architect/jobs/<design-id>/`.
+## Set up a repo
 
-### The two templates
+Do this once per repo. The steps build the sample app, Countdown Notes (a
+countdown to a goal date with a private note for each day), using the filled-in files
+in [`sample_repo/`](sample_repo/). For your own project, write your own versions of
+those files instead of copying them.
 
-The installer adds two starter documents to your repo. You write the first; the
-architect writes the second.
+You need [Claude Code](https://claude.com/claude-code), `git`, `python3`, and
+[`gh`](https://cli.github.com) signed in with write access to the repo. Optionally,
+install the `agent-browser` CLI: the builder and the ux/ui reviewers use it to look
+at pages; without it they review UI changes by reading the code.
 
-**`design/requirements.md`** (from `templates/requirements.example.md`) is what the
-system must do, in your words. It has numbered sections so that designs, plans and
-issues can point back to them:
+1. **Sign in to GitHub on the command line**, if you haven't:
 
-- problem and goals, with numbers where you have them
-- users and outside systems
-- use cases (U1, U2…): who does what, and what they see, how fast
-- functional requirements (F1, F2…): the business rules
-- non-functional requirements (NFR-1…): volume and peaks, latency,
-  availability, security, compliance and data residency, retention, cost
-- constraints, out of scope, and open questions
-
-The non-functional requirements decide most of the architecture. "Members upload a
-receipt and get a result" fits many designs; "200 uploads a second at peak, a
-result within 30 seconds, keep images for 30 days" points to specific AWS services.
-
-**`design/architecture.md`** (from `templates/architecture.example.md`) is the design.
-The starter has one section per concern, each with a table to fill in and the
-choices to make in a comment:
-
-- context, requirements coverage, and a components table (what each piece does,
-  what it runs on, where its code lives)
-- data flows as Mermaid sequence diagrams, and the API (HTTP or REST API, sync or
-  async per route, auth, throttling)
-- messaging: SQS standard or FIFO (and the message group ID), SNS fan-out with a
-  queue per subscriber, EventBridge, Step Functions; and for every queue its
-  visibility timeout, dead-letter queue and `maxReceiveCount`, batch size,
-  concurrency limit and idempotency
-- data stores: DynamoDB (keys, access patterns, GSIs, TTL, streams), Aurora
-  Serverless v2 (ACU range, Data API or RDS Proxy, migrations) and S3 (key layout,
-  encryption, lifecycle, access)
-- compute, outside services, failure handling, security, observability and alarms,
-  environments and deployment, and cost
-- a log of decisions with their reasons, milestones, and rules for new work
-
-The architect fills it in, deletes the guidance comments and the sections that
-don't apply, and keeps it up to date. You can also edit it by hand for wording and
-clarifications.
-
-### How to use it
-
-1. **Write `design/requirements.md` in your repo.** The installer created it in
-   the repo you installed into (not in this one), copied from
-   `templates/requirements.example.md`. Open it there, replace every `<...>` with
-   your project's details, delete the sections that don't apply, and commit it to
-   your base branch: the architect reads it from there. For example, the use cases
-   section goes from
-
-   ```markdown
-   - U1: <who> <does what> and <sees what result>, within <time>.
+   ```bash
+   gh auth login
    ```
 
-   to
+2. **Create the repo on GitHub.** Replace `<you>` with your GitHub user or
+   organization:
 
-   ```markdown
-   - U1: A member uploads a receipt photo in the app and sees "accepted" or
-     "rejected, with the reason" within 30 seconds.
-   - U2: An admin searches submissions by member ID and overrides a rejection.
+   ```bash
+   gh repo create <you>/countdown-app --private
    ```
 
-   Fill in the non-functional requirements with numbers ("200 uploads a second at
-   peak", "keep images 30 days"), because they decide most of the design. Anything
-   you don't know yet goes under Open questions; the architect proposes an answer.
-2. **Run `/architect <brief>`.** The brief says what this round covers, for example
-   `/architect receipt intake and processing`. Leave it out to design everything.
-   For a large system, run one design per capability so each review stays small.
-3. **Answer its questions.** The architect reads the requirements, `AGENTS.md`, the
-   current design and the code, then asks up to 10 questions in your Claude
-   session, about whatever would change the design: volumes, latency, retention,
-   integrations. Each question comes with the answer it will assume, so you only
-   answer the ones where its guess is wrong.
-4. **Review the design pull request.** The architect commits its design to a branch
-   and the script opens one PR. Read it like any design review. To ask for
-   changes, type `/architect` followed by your feedback; it revises the same PR.
-   Merging the PR approves the design.
-5. **File the issues.** Run `/architect` again. It reads the plan from the merged
-   design and files one GitHub issue per entry, with `Depends on: #n` links. The
-   issues don't have the `factory` label yet, so nothing is built.
-6. **Revise if you need to.** Until you release, `/architect revise 001 <what to
-   change>` opens another design PR. When you merge it, `/architect` makes the
-   issues match the new plan: kept issues are updated in place, new ones are filed,
-   and removed ones are closed.
-7. **Release.** `/architect release 001` adds the `factory` label to every issue.
-   From then on the design is fixed, and the builder takes over.
+3. **Create the local repo and connect it.**
 
-`/architect` on its own shows what each design is waiting for. The dashboard shows
-the same, along with every file the architect wrote.
+   ```bash
+   mkdir countdown-app && cd countdown-app
+   git init -b main
+   git remote add origin https://github.com/<you>/countdown-app.git
+   ```
 
-### What it produces
+4. **Get the factory**, next to your repo:
 
-| Artifact | Where | What it holds |
-|----------|-------|---------------|
-| Design | `design/architecture.md` | Components (for example API Gateway, Lambda, SQS, DynamoDB, CloudFront) and the requirement that needs each one, data flows, data model, interfaces, failure handling, security, decisions and their reasons, milestones |
-| Capability detail | `design/capabilities/<capability>.md` | Only when `architecture.md` would get too long: API contracts, table keys, message schemas |
-| Plan | `design/plans/<design-id>.md` | The issues that build the design, in order. Each has an ID (I1, I2…), the requirement IDs it covers, the architecture section it implements, its dependencies, a size (XS, S or M), and a description |
-| Issues | GitHub | One per plan entry, with links back to the plan and the design, and `Depends on: #n` lines |
-| Conventions | `AGENTS.md` | New or changed rules the design needs, such as which library to use for a new data store. Only when the design brings in something new |
-| Working notes | `architect/jobs/<design-id>/` | Your brief, the questions, your answers, `design.md` (a summary and the questions it had to assume answers to), and your feedback. Not committed |
+   ```bash
+   git clone https://github.com/knoxknocks/software-factory ../software-factory
+   ```
 
-The design PR can only change `design/architecture.md`, `design/capabilities/*.md`,
-`design/plans/*.md` and `AGENTS.md`; the script refuses a branch that touches anything
-else, including `design/requirements.md` and code.
+5. **Install it.**
 
-The architect changes `AGENTS.md` when a design brings in something the repo's
-conventions don't cover yet, such as the first DynamoDB table or a new library. It
-adds how code must use it ("DynamoDB only through pynamodb models in
-`common/models.py`") in the same PR, so every issue is built the same way and the
-reviewers have a rule to check. The PR summary lists these changes, and merging the
-PR approves them along with the design.
+   ```bash
+   ../software-factory/install.sh .
+   ```
 
-### From architecture to build
+   It copies both modules into your repo (`.claude/`, `factory/`, `architect/`),
+   adds `/factory/jobs/`, `/architect/jobs/` and `/.worktrees/` to `.gitignore`,
+   adds the starter files `AGENTS.md`, `design/requirements.md` and
+   `design/architecture.md` where you don't have them, and creates the GitHub labels
+   `factory`, `factory:needs-info`, `factory:needs-human` and `factory:deployed`. It
+   never overwrites a file that differs. It ends with `Done: 60 written`.
 
-Once you release a design, its issues are ordinary `factory` issues. Run
-`/factory run` and the builder works through them:
+6. **Write `AGENTS.md`**: your layout, setup, commands and code style. Every agent
+   reads it first. For the sample app:
 
-- An issue waits, shown as `blocked`, until every issue on its `Depends on:` line is
-  merged.
-- When more issues are ready than there are free slots, the one that the most
-  other issues wait on starts first.
-- Each builder agent reads the issue, `design/architecture.md` and the code, so it
-  builds within the design. It can't change the design: `design/requirements.md`,
-  `design/architecture.md`, `design/capabilities/*` and `design/plans/*` are in
-  `protected_paths`.
+   ```bash
+   cp ../software-factory/sample_repo/AGENTS.md .
+   ```
 
-The builder merges but never deploys. When one issue has to be live before the next
-can start (a queue before the worker that reads it), its plan entry carries a
-`Deploy:` line, which is copied into the issue. After you merge that issue, the
-issues that depend on it stay `blocked` until you deploy it and add the
-`factory:deployed` label to the issue.
+   For your own project, edit the installed starter: keep the sections that fit (it
+   has backend, frontend and agentic AI sections), delete the rest, and replace every
+   `<...>`. See [The starter files](#the-starter-files).
 
-To change something that's already built, start a new design, for example
-`/architect switch notifications from SNS to SQS`. Its plan is a migration. Each
-issue names the resource, CDK stack and code it changes, and the steps go in an
-order that is safe to deploy one at a time: add the queue next to the topic, move
-the publisher, move the consumer, then remove the topic. The design's decision log
-gets a new entry that names the decision it replaces.
+7. **Make `factory/checks.sh` run your checks**: lint, tests and build, read-only and
+   non-interactive. It ships failing on purpose, so nothing passes until you do this.
+   For the sample app:
 
-## Builder: from issue to pull request
+   ```bash
+   cp ../software-factory/sample_repo/factory/checks.sh factory/
+   ```
 
-The builder takes one GitHub issue labeled `factory` and turns it into a pull
-request. Each step is done by a different Claude agent or script, so no agent
-reviews its own work.
-
-1. **Intake: "should we build this?"** An agent reads the issue and decides:
-   build it, ask the author a question first, or decline. It also judges how
-   risky the change is and what it touches (UI, security, infrastructure, data,
-   performance). If the issue is too big for one PR, it picks a smaller first
-   piece and says what it left out.
-2. **Route: "who needs to review this?"** A script picks reviewers from intake's
-   risk rating. A typo fix gets a code reviewer; a login change also gets a
-   security reviewer.
-3. **Spec: "what does done look like?"** An agent turns the issue into a short
-   list of testable acceptance criteria. It also writes down the assumptions it
-   made and the boundaries for the builder: what must always hold, what needs a
-   person's sign-off, and what the builder must never do.
-4. **Build: "write the code."** A builder agent works on its own branch, in its
-   own copy of the repo (a git worktree), so jobs never step on each other. It
-   first plans the work as small slices, then builds them one at a time: for each,
-   it writes a test that fails, writes the code that makes it pass, and commits.
-   It opens a draft PR that closes the issue.
-5. **Gate: "does it pass your checks?"** A script runs your `factory/checks.sh`
-   (lint, tests, build). If anything fails, the work goes straight back to the
-   builder with the error log, and no reviewer runs on code that fails.
-6. **Review: "is it good?"** The chosen reviewers read the change at the same
-   time, and the factory waits for all of them. If any asks for changes, the
-   work goes back to the builder and through the gate again. The builder gets a
-   limited number of attempts (`max_rounds` in `config.json`, 3 by default). If
-   it still hasn't passed after the last one, the job stops and waits for you.
-7. **Approve: "is it safe to hand over?"** A final agent reads the spec, the
-   build notes and every review. If it approves, the PR is marked ready for you to
-   merge. If it escalates, the PR is marked ready with a comment saying what
-   decision it needs from you (for example, "this adds a new dependency").
-
-By default you merge each PR; set `auto_merge` in `config.json` to let the factory
-merge approved ones.
-
-A job stops and waits for a person when intake has a question for the issue
-author (`needs-info`) or when it needs you (`needs-human`): an approved PR, an
-escalation, a builder that got stuck, or a job that used up its attempts.
-
-Each job's progress is saved in files in `factory/jobs/`, so if your Claude
-session dies, `/factory run` picks up where it stopped. Every change of state goes
-through the `factory/bin/job` script, which refuses illegal moves such as skipping
-the gate.
-
-## Requirements
-
-- [Claude Code](https://claude.com/claude-code), signed in
-- `git` and `python3`
-- [`gh`](https://cli.github.com), signed in with access to the target repo
-- Optional: the `agent-browser` CLI, which the builder and the ux/ui reviewers use to look
-  at pages when a change has a UI. Without it they review by reading code.
-
-## Install into a repo
-
-```bash
-git clone https://github.com/knoxknocks/software-factory
-cd software-factory
-./install.sh /path/to/your-repo
-```
-
-Use the installer instead of copying `template/factory/` by hand. Both modules also
-need `template/.claude/`, which holds the agents, the `/factory` and `/architect`
-commands, and the review and build skills.
-
-The installer:
-
-- copies all of `template/` into your repo (`factory/`, `architect/` and `.claude/`)
-- adds `/factory/jobs/`, `/architect/jobs/` and `/.worktrees/` to `.gitignore`
-- starts an `AGENTS.md` if you have none, and `design/requirements.md` and
-  `design/architecture.md` if they are missing
-- creates the GitHub labels (`--no-labels` to skip)
-- never overwrites a file that differs
-
-Then, in your repo:
-
-1. **Edit `factory/checks.sh`.** It ships unconfigured and fails on purpose, because
-   a gate that always passes would let every branch through. Make it run your lint,
-   tests and build. Use read-only forms (no `--fix`), and keep it fast and
-   non-interactive. For example, for a Python app using `uv`:
+   It runs ruff and pytest for `backend/`, `cdk synth` for `backend/infra/`, and lint,
+   types, tests and the build for `frontend/`, each only once its folder exists, so
+   the first issues can create them. For a single Python app using `uv`, it could be
+   just:
 
    ```bash
    #!/usr/bin/env bash
-   # The repo's checks. Exit 0 only when the branch is fit to review.
-   # The gate runs this from the main checkout with the job's worktree as the
-   # working directory: no watch modes, no prompts, nothing that rewrites files.
    set -euo pipefail
-
-   uv sync --frozen --quiet      # install exactly what the lockfile says
-   uv run ruff check .           # not --fix
-   uv run ruff format --check .  # not plain `format`
-   uv run mypy .
+   uv sync --frozen --quiet
+   uv run ruff check .
+   uv run ruff format --check .
    uv run pytest -q
    ```
 
-   For other stacks, swap the commands: `npm ci && npm run lint && npm test && npm run build`
-   (Node), `go vet ./... && go test ./...` (Go), `cargo fmt --check && cargo test`
-   (Rust). For a real one, see
-   [`examples/yh-better-auth/checks.sh`](examples/yh-better-auth/checks.sh), from
-   the [example project](#example-project-yh-better-auth) described below.
-2. **Review `factory/config.json`** (table below).
-3. **Fill in `AGENTS.md`.** Every agent reads it first: layout, setup, how to run
-   the app on a given port, validation, conventions. The installed starter (from
-   `templates/AGENTS.example.md`) assumes an AWS serverless monorepo and has
-   sections for:
-   - the backend: Python Lambda functions with pydantic, pynamodb and Powertools,
-     tested with pytest
-   - the frontend: React, TypeScript and Vite, tested with Vitest
-   - agentic AI applications: agents written with Strands and run on Amazon Bedrock
-     AgentCore Runtime. It covers how callers reach an agent (a Cognito
-     machine-to-machine token, or a backend-for-frontend that signs with SigV4),
-     tools inside the agent versus shared connectors behind AgentCore Gateway as MCP
-     tools, AgentCore short-term and long-term memory, outbound authentication
-     through AgentCore Identity (API key, OAuth 2LO, 3LO and on-behalf-of), Bedrock
-     Guardrails on every model call, AgentCore Evaluations, and tracing and logging
-     with Powertools, X-Ray and CloudWatch. It names the SDK calls to use, so
-     builders and reviewers have exact rules to follow and check.
+8. **Fill in the lenses**: short notes telling each reviewer what matters in your
+   repo. See [Lenses](#lenses). For the sample app:
 
-   Keep the sections that match your project, delete the rest, and replace every
-   `<...>`. The architect also adds to this file when a design brings in something
-   new.
-4. **Write `design/requirements.md`** if you'll use the architect. Leave
-   `design/architecture.md` as the starter: the architect fills it in. If you won't
-   use the architect, describe your existing design there yourself, so the builder
-   knows what to build within.
-5. **Fill in the lenses** in `factory/lenses/` (see below). The installer adds one
-   placeholder file per agent; until you fill one in, that agent works without
-   project-specific guidance. Start with `intake.md` and `approver.md`.
-6. **Commit the factory files to your base branch and push.** Jobs and designs
-   branch from `origin/<base_branch>`, so the factory must be there first.
-7. **Start it.** Run `/architect <brief>` to design first, or label an issue
-   `factory` and run `/factory run`.
+   ```bash
+   cp ../software-factory/sample_repo/factory/lenses/*.md factory/lenses/
+   ```
 
-To pull in later engine updates, see [Upgrade](#upgrade).
+9. **Write `design/requirements.md`**: what the app must do. For the sample app:
 
-## Use the builder
+   ```bash
+   cp ../software-factory/sample_repo/design/requirements.md design/
+   ```
 
-In Claude Code, from the repo root, type `/factory` followed by a command or by
-plain English. Everything after `/factory` that isn't `run` is read as a request,
-so you don't need exact syntax.
+   For your own project, replace every `<...>` in the starter and number everything.
+   A use case goes from `- U1: <who> <does what> and <sees what result>, within
+   <time>.` to `- U1: A user opens the app and sees "<n> days to <title>" within 2
+   seconds.` Give the non-functional requirements numbers ("20 requests a second at
+   peak", "under USD 20 a month"): they decide most of the architecture. Leave
+   `design/architecture.md` as the starter: the architect agent fills it in.
+
+10. **Check `factory/config.json`.** `base_branch` must be `main` (the default). If you
+    hit Claude usage limits, lower `concurrency` from 5 to 2. See
+    [Configuration](#configuration).
+
+11. **Commit and push.** Designs and builds branch from `origin/main`, so the files
+    must be there first.
+
+    ```bash
+    git add -A
+    git commit -m "Install the software factory"
+    git push -u origin main
+    ```
+
+## As the architect or product owner
+
+You design the app with the architect agent, from your requirements to issues the
+builder can build. Nothing is built until you release, in step 22.
+
+12. **Open Claude Code in your repo's root.**
+
+    ```bash
+    cd countdown-app
+    claude
+    ```
+
+13. **Start the design.** The brief says which part of the requirements this round
+    covers; for a large system, design one part at a time.
+
+    ```
+    /architect the whole first release
+    ```
+
+    It creates the design and prints its ID, for example
+    `001-countdown-notes-first-release`. You use the ID in later commands; `001`
+    alone is usually enough when you type to Claude.
+
+14. **Answer its questions.** The architect agent reads your requirements,
+    `AGENTS.md` and the repo, and asks up to 10 questions about what would change the
+    design, each with the answer it will assume. For the sample app it asked six,
+    for example:
+
+    > 1. Is self-service account deletion part of the first release?
+    >    If you don't say: yes, in scope; deletion is synchronous.
+    >
+    > 4. Do you want a custom domain for the web app and API?
+    >    If you don't say: default AWS URLs, no custom domain.
+
+    Answer only where its guess is wrong, or accept them all:
+
+    ```
+    4: use the domain notes.example.com; accept the rest
+    ```
+
+    ```
+    accept all
+    ```
+
+15. **Review the first draft.** A few minutes later it opens a pull request, for
+    example <https://github.com/you/countdown-app/pull/1>, and summarizes it: the
+    components, the open questions it assumed answers to, any `AGENTS.md` changes, and
+    the plan's milestones. The PR changes `design/architecture.md`, adds
+    `design/plans/001-countdown-notes-first-release.md` (the issues), and may change
+    `AGENTS.md`. Read it on GitHub, or locally:
+
+    ```bash
+    gh pr diff 1
+    ```
+
+    Until you merge it, your own `design/` folder still has the starter files.
+
+16. **Ask for changes in words**, while the PR is open, as often as you like:
+
+    ```
+    /architect add a requirement that notes can be exported as a text file
+    ```
+
+    The agent updates the same PR. Read it again.
+
+17. **Merge it** when it's close enough. Merging builds nothing: the issues aren't
+    released yet.
+
+    ```bash
+    gh pr merge 1 --merge
+    git pull
+    ```
+
+    `git pull` brings the design into your `design/` folder. Always pull after
+    merging, before you edit anything.
+
+18. **File the issues.**
+
+    ```
+    /architect
+    ```
+
+    It files one GitHub issue per plan entry, for example #2 to #11, linked by
+    `Depends on: #n` lines, without the `factory` label, so the builder ignores them.
+    See them with:
+
+    ```bash
+    gh issue list
+    ```
+
+19. **Refine it by hand**, if you want to word something yourself. Edit the files in
+    your repo like any others. For example, in `design/requirements.md` add:
+
+    ```markdown
+    - F8: A user can delete their account, which deletes all their notes.
+    ```
+
+    and in `design/architecture.md` change whatever you want decided differently.
+    Then:
+
+    ```bash
+    git add design/
+    git commit -m "Refine the design"
+    git push
+    ```
+
+20. **Rerun the design around your edits**, optionally with a note:
+
+    ```
+    /architect rerun 001 account deletion must also delete the Cognito user
+    ```
+
+    The agent gets a diff of exactly what you changed and treats your edits as
+    decisions: it never reverts or rewords them, it updates everything else to match
+    (coverage, components, data, decisions, the plan, `AGENTS.md`), and if an edit
+    conflicts with another requirement it stops and asks you instead of guessing. It
+    opens a new PR, for example #12. The agent never edits `design/requirements.md`
+    itself; that file is yours.
+
+21. **Merge, pull and update the issues**, as in steps 17 and 18:
+
+    ```bash
+    gh pr merge 12 --merge
+    git pull
+    ```
+
+    ```
+    /architect
+    ```
+
+    This time it updates the issues to match the new plan: kept issues are updated
+    in place, new ones are filed, removed ones are closed. Repeat steps 16 to 21 until
+    the requirements and the design are what you want.
+
+22. **Release.**
+
+    ```
+    /architect release 001
+    ```
+
+    Every issue gets the `factory` label, and the builder can start. The design is
+    now fixed. It also lists the issues with a `Deploy:` line, which you'll deploy
+    before the issues that depend on them start (step 26).
+
+The `/architect` commands. Like `/factory`, anything after `/architect` that isn't
+one of these is read as a request: answers to its questions, feedback on an open
+design PR, or a question about a design.
+
+| You type | When | What happens |
+|----------|------|--------------|
+| `/architect <brief>` | To start a design | Creates the design from `design/requirements.md`; the brief says which part this round covers. The agent then asks its questions |
+| `/architect accept all`, or your answers (`4: use notes.example.com`) | It asked questions | Records your answers and starts the design |
+| `/architect <feedback>` | A design PR is open | The agent updates the same PR, for example `/architect add a requirement that notes can be exported` |
+| `/architect` | Any time | Shows what each design is waiting for. For every design whose PR you merged, files its issues, or updates them to match the latest plan |
+| `/architect rerun 001 [note]` | After you edit `design/` by hand and push (or edit an open PR's branch) | The agent redoes the design around your edits and opens a PR (or updates the open one) |
+| `/architect revise 001 <what to change>` | After a design PR is merged, before release | Like feedback, but on a new PR |
+| `/architect release 001` | The design is final | Labels every issue `factory`, so the builder can build them. The design is fixed from then on |
+| `/architect why did you choose SQS?` | Any time | Answers from the design's files: the requirements, the architecture, your answers and the agent's notes |
+
+
+### What a design contains
+
+| Artifact | Where | What it holds |
+|----------|-------|---------------|
+| Design | `design/architecture.md` | Components and the requirement that needs each one, data flows, the API, messaging, data stores, compute, failure handling, security, observability, cost, decisions and their reasons, milestones |
+| Capability detail | `design/capabilities/<name>.md` | Only when `architecture.md` would get too long: API contracts, table keys, message schemas |
+| Plan | `design/plans/<design-id>.md` | The issues, in order. Each has an ID (I1, I2…), the requirement IDs it covers, the architecture section it implements, its dependencies, a size (XS, S or M), an optional `Deploy:` line, and a description |
+| Conventions | `AGENTS.md` | Rules the design adds when it brings in something new, such as "DynamoDB only through pynamodb models", so every issue is built the same way. Listed in the PR summary |
+| Issues | GitHub | One per plan entry, linking back to the plan and the design |
+| Working notes | `architect/jobs/<design-id>/` | Your brief, the questions, your answers, the agent's summary, your feedback. Not committed |
+
+A design PR can change only those files in `design/` and `AGENTS.md`; the script
+refuses a branch that touches code.
+
+### Changing a released design
+
+A released design is fixed. To change what's built, start a new design, for example
+`/architect switch notifications from SNS to SQS`. Its plan is a migration: each
+issue names the resource, CDK stack and code it changes, and the steps go in an
+order that is safe to deploy one at a time (add the queue next to the topic, move
+the publisher, move the consumer, remove the topic). The decision log gets a new
+entry that names the decision it replaces.
+
+## As the builder's operator
+
+You run the builder, which turns each released issue into a reviewed pull request.
+The steps continue from the architect's. Without the architect, give it issues
+directly: add the `factory` label to any issue, or type `/factory <what you want>`.
+
+23. **Watch the dashboard** (optional). In a second terminal, in your repo's root:
+
+    ```bash
+    python3 -m http.server 8000 -b 127.0.0.1
+    ```
+
+    and open <http://localhost:8000/factory/dashboard.html>. See [Dashboard](#dashboard).
+
+24. **Start building.** In Claude Code:
+
+    ```
+    /factory run
+    ```
+
+    It starts every issue that's ready, a few at a time, and reports each step, for
+    example `001-create-the-cdk-app #2: gate PASS → reviewing (code, infra)`. An issue
+    whose `Depends on:` issues aren't merged yet waits as `blocked`; when more issues
+    are ready than there are slots, the one most other issues wait on starts first.
+    When nothing more can run, it lists what's waiting for you.
+
+25. **Review each pull request.** Every PR has passed your checks and its reviewers.
+    Each closes one issue; for example, PR #13 builds issue #2. Read it:
+
+    ```bash
+    gh pr view 13 --web
+    ```
+
+    and either merge it:
+
+    ```bash
+    gh pr merge 13 --merge
+    ```
+
+    or ask for changes:
+
+    ```
+    /factory feedback on #2: name the table countdown-notes-dev, not countdown-dev
+    ```
+
+    The builder changes the code and the PR goes through the checks and reviewers
+    again. If the approver escalated a PR instead, its comment says which decision it
+    needs from you.
+
+26. **Deploy where an issue says so.** The factory never deploys. The sample's first
+    issue (the CDK stacks for the table and the user pool) says `Deploy: before I2
+    starts`, so after you merge it, deploy it and tell the factory it's live:
+
+    ```bash
+    git pull
+    cd backend/infra && npx aws-cdk deploy --all -c env=dev && cd ../..
+    gh issue edit 2 --add-label factory:deployed
+    ```
+
+    Until that label is on, the issues that depend on #2 stay `blocked`.
+
+27. **Keep going.**
+
+    ```
+    /factory run
+    ```
+
+    Repeat steps 24 to 27 until every issue is merged. At any time:
+
+    ```
+    /factory what needs me?
+    ```
+
+Everything after `/factory` that isn't `run` is read as a request, so you don't need
+exact syntax:
 
 | You type | What happens |
 |----------|--------------|
-| `/factory run` | Works through every open issue labeled `factory`, a few at a time (`concurrency`), in dependency order. Also resumes any job that was interrupted. |
-| `/factory run 12` | Runs (or resumes) just issue #12. |
-| `/factory feedback on #12: use the existing date picker` | For a job waiting on you: sends your feedback to the builder, which changes the code. The change then goes through your checks and the reviewers again, as a new attempt. Earlier failed attempts don't count against the job's limit. |
-| `/factory reject #12: not doing this now` | Stops a job that is waiting on you or the author: posts your reason on the issue, closes its PR, and removes the factory labels. The issue stays open. |
-| `/factory answer #12: yes, admins only` | Answers intake's question for you: posts it on the issue and sends the job back to intake. |
-| `/factory add a CSV export button to the reports page` | Files a new `factory` issue with your words and runs it straight away. |
-| `/factory what needs me?` | Lists the PRs waiting for your review and the questions waiting on issue authors. |
-| `/factory why did #12 escalate?` / `how much did #12 cost?` | Answers from the job's files: the approver's decision, each reviewer's verdict, cost. |
+| `/factory run` | Works through every open `factory` issue, as above |
+| `/factory run 12` | Runs (or resumes) just issue #12 |
+| `/factory feedback on #12: use the existing date picker` | For a job waiting on you: the builder changes the code, and the change goes through your checks and the reviewers again, as a new attempt |
+| `/factory reject #12: not doing this now` | Stops a job: posts your reason on the issue, closes its PR and removes the factory labels. The issue stays open. To bring it back later, delete `factory/jobs/<job-id>/` and label it again |
+| `/factory answer #12: yes, admins only` | Answers intake's question for the author and sends the job back to intake |
+| `/factory add a CSV export button to the reports page` | Files a new `factory` issue with your words and runs it |
+| `/factory what needs me?` | Lists the PRs waiting for you and the questions waiting on authors |
+| `/factory why did #12 escalate?` | Answers from the job's files: the approver's decision, each reviewer's verdict, the cost |
 
-When a run finishes, `/factory run` lists what's waiting for you. For each PR you
-either merge it (that's your approval; the factory notices on its next run) or give
-feedback with `/factory feedback`. If it isn't clear which job you mean, or whether
-you're giving feedback or asking for a new feature, the factory asks.
+### What happens to each issue
 
-To bring a rejected issue back later, delete `factory/jobs/<job-id>/` and add the
-`factory` label again.
+Each step is a different agent or script, so no agent reviews its own work.
 
-## Watch it: the dashboard
+1. **Intake** decides whether to build the issue, ask its author a question, or
+   decline. It rates the risk and what the change touches (UI, security,
+   infrastructure, data, performance). If the issue is too big for one PR, it takes
+   a smaller first piece and says what it left out.
+2. **Route**, a script, picks reviewers from intake's rating: a typo fix gets a code
+   reviewer; a login change also gets a security reviewer.
+3. **Spec** turns the issue into testable acceptance criteria, the assumptions it
+   made, and boundaries for the builder: what must always hold, what needs your
+   sign-off, and what it must never do.
+4. **Build.** The builder works on its own branch in its own git worktree. It plans
+   the work as small slices, and for each one writes a failing test, then the code
+   that passes it, then commits. It opens a draft PR that closes the issue.
+5. **Gate**, a script, runs your `factory/checks.sh`. A failure goes straight back to
+   the builder with the log; no reviewer runs on failing code.
+6. **Review.** The chosen reviewers read the change in parallel. If any asks for
+   changes, the work goes back to the builder and through the gate again. The
+   builder gets `max_rounds` attempts (3 by default); after that the job waits for
+   you.
+7. **Approve.** A final agent reads the spec, the build notes and every review. It
+   either marks the PR ready for you to merge, or escalates with a comment saying
+   what decision it needs from you (for example "this adds a new dependency"). With
+   `auto_merge` on, it merges approved PRs itself.
 
-`factory/dashboard.html` is a live board of every design and every job. It only
-reads files and can't change anything. Start it in a second terminal, from your
-repo root:
+A job stops and waits when intake has a question for the author (`needs-info`) or
+when it needs you (`needs-human`): an approved PR, an escalation, a stuck builder, or
+used-up attempts. Progress is saved in `factory/jobs/`, so if your Claude session
+dies, `/factory run` picks up where it stopped. Every change of state goes through
+`factory/bin/job`, which refuses illegal moves such as skipping the gate.
+
+## Dashboard
+
+`factory/dashboard.html` is a live, read-only board of every design and every build.
+Serve your repo root, bound to your machine only (it serves the whole repo):
 
 ```bash
 python3 -m http.server 8000 -b 127.0.0.1
 ```
 
-Then open <http://localhost:8000/factory/dashboard.html>. Serve from the repo root,
-not from `factory/`, so the page can also read `architect/jobs/`. The `-b 127.0.0.1`
-keeps the server off your network, since it serves the whole repo. Opening the file
-straight from disk won't work, because the page needs the web server to read the job
-files. Leave it open while `/factory run` or `/architect` works; it refreshes every
-2 seconds. Stop the server with Ctrl+C.
+and open <http://localhost:8000/factory/dashboard.html>. It refreshes every 2 seconds;
+stop it with Ctrl+C. Opening the file straight from disk doesn't work. The header
+shows how many jobs are running and the total cost so far, priced at API rates
+(what you're billed may differ). Columns waiting on you are highlighted.
 
-Designs appear in their own board at the top, once there is one: Clarify, Your
-answers, Design, Your review (merge the PR or give feedback), Filed (release or
-revise it) and Released. Click a design to read its brief, the architect's
-questions, your answers, `design.md` and any feedback.
+### Designs (the architect)
 
-The builder's board below it has one column per step, left to right: Intake, Spec, Build, Review,
-Approve, Needs human (highlighted, because these jobs are waiting for you), and
-Done (merged or rejected). Each job is a card in its current column, showing the
-issue number and title, how long it has run, and its cost.
+At the top, once there is a design. One column per stage:
 
-Each card has a row of coloured chips per attempt (R1, R2, …): one for your
-checks, then one per reviewer. Green is PASS, orange is CHANGES (the reviewer
-asked for fixes), red is FAIL, and a pulsing chip is still in progress. Hover over
-a chip to see its name. The header shows how many jobs are running and the total
-cost so far, priced at API rates; that may differ from what you're billed.
+| Column | The design is… | Waiting for |
+|--------|----------------|-------------|
+| Clarify | being read; the agent is writing its questions | the agent |
+| Your answers | waiting for you to answer its questions | you |
+| Design | being written or rerun | the agent |
+| Your review | open as a PR, or merged but its issues not filed yet | you: review and merge, or give feedback; then `/architect` |
+| Filed | merged, with its issues on GitHub but not labeled | you: refine and rerun, revise, or release |
+| Released | released to the builder | nobody: its issues now show under Builds |
 
-Click a card to see everything the job produced: the issue, intake's decision,
-the spec, the builder's notes and plan, each attempt's check results and reviews,
-and the approver's decision. Each file starts with a short summary. Look here to
-find out why a job escalated or what a reviewer said.
+Each card shows the design's ID and title, a link to its PR, how many issues it
+filed, how long it has been going, and what to type next (for example
+`/architect release 001`). Click it to read its brief, the agent's questions, your
+answers, the agent's summary (`design.md`, with the questions it assumed and the
+`AGENTS.md` changes) and your feedback or hand-edit diffs. The design itself
+(`design/architecture.md` and the plan) is in the PR or your repo, not on the board.
 
-## Configuration: `factory/config.json`
+### Builds (the builder)
+
+Below the designs. One column per step of a job:
+
+| Column | The job is… | Waiting for |
+|--------|-------------|-------------|
+| Intake | being scoped, or asked its author a question (`needs-info`) | intake, or the issue's author |
+| Spec | getting its acceptance criteria | the spec-writer |
+| Build | being built, or running your checks | the builder, then the gate |
+| Review | being read by its reviewers | the reviewers |
+| Approve | getting its final check, or being merged (with `auto_merge`) | the approver |
+| Needs human | an approved PR, an escalation, a stuck builder, or out of attempts | you: merge, give feedback, or reject |
+| Done | merged or rejected | nobody |
+
+Each card shows the issue number and title, links to the issue and its PR, intake's
+risk rating, the cost and the elapsed time, and a flag when it needs you ("your
+call") or its author ("asked author"). Below that is one row of chips per attempt
+(R1, R2…): first your checks, then one chip per reviewer. Green is PASS, orange is
+CHANGES (the reviewer asked for fixes), red is FAIL, and a pulsing chip is still
+running; hover over a chip to see whose it is.
+
+Click a card to read every file the job produced, each starting with a short
+summary: the issue, intake's decision, the spec, the builder's plan and notes, each
+attempt's check results and reviews, and the approver's decision. That's the
+quickest way to see why a job escalated or what a reviewer said.
+
+## Reference
+
+### Configuration
+
+`factory/config.json`:
 
 | Key | Meaning |
 |-----|---------|
@@ -388,22 +526,18 @@ find out why a job escalated or what a reviewer said.
 | `ports` | Which local ports agents use when they start your app to look at it in a browser. The builder and the ux and ui reviewers may each run their own copy of your app, and several jobs can run at once, so each needs a port no one else is using. Every job gets its own block of ports: the job number × `step`, plus `base`. With the defaults (`base` 5100, `step` 10), job 4's builder uses 5140, its ux reviewer 5141 and its ui reviewer 5142. Change `base` if something else on your machine already uses ports from 5100 up. Your `AGENTS.md` must say how to start the app on a given port. |
 | `prices_usd_per_mtok` | Per-model rates for the cost column. A model missing here makes cost lookup stop, so add new models. The `claude-fable-5-2` entry is an estimate copied from 5-1. |
 
+
 The agents run on Opus, Sonnet or Haiku. To change a model, edit the `model:` line in
 `.claude/agents/<name>.md` (agents) or `routing` / `surface_reviewers` (reviewers).
 
-## Lenses: teach the reviewers your repo
+### Lenses
 
-Out of the box, the reviewers know general good practice but nothing about *your*
-project. A security reviewer knows "don't log passwords", but it doesn't know that
-in your app the risky code is the session cookie in `auth/session.py`, or that
-every database query must go through your `DataApi` helper.
-
-A lens is a short note you write for one agent to tell it that, like the briefing
-you'd give a new teammate before their first code review. Each lens is a Markdown
-file in `factory/lenses/`. The installer adds a placeholder for each one, with a
-hint and example bullets inside a comment. To fill one in, replace the comment
-with your own bullets. An unfilled placeholder tells the agent there's no
-project-specific guidance yet.
+Out of the box, the reviewers know general good practice but nothing about your
+project. A lens is a short note you write for one agent, like the briefing you'd give
+a new teammate before their first code review. The installer adds a placeholder for
+each, with a hint and example bullets in a comment; replace the comment with your own
+bullets. An unfilled placeholder tells the agent there's no project-specific guidance
+yet.
 
 | File | Who reads it | What to tell it | Example bullet (from its placeholder) |
 |------|--------------|-----------------|----------------|
@@ -417,39 +551,11 @@ project-specific guidance yet.
 | `ui.md` | ui reviewer, for how pages look | Your design system: colours, spacing and fonts to use, and which existing components to reuse instead of building new ones. | "Colours and spacing come from `<tokens file>`, never hard-coded values." |
 | `ux.md` | ux reviewer, for how pages work | Who your users are and what each role may do, the main user flows, and rules for wording on screen. | "Roles: `<admin, member, guest>`; check that each sees only what they should." |
 
-The example bullets come from the placeholder lens files the installer adds. The
-first five are real bullets from the [example project](#example-project-yh-better-auth);
-the rest are fill-in templates where `<...>` marks what to replace.
 
-Write short bullets, each something a reviewer can check against a diff, and
-name real files, functions and rules. A reviewer can check "every query goes
-through `DataApi` with named parameters"; it can do nothing with "write secure
-code".
-
-**Example: `factory/lenses/intake.md`.** Helps intake rate risk and pick reviewers:
-
-```markdown
-This project is a Python identity provider (OIDC, SSO) on AWS serverless.
-Almost any change to sign-in, sessions or tokens is `security`.
-Changes to the CDK app in `be/infra/` (AWS resources, IAM, networking) are `infra`.
-SQL migrations, database queries and DynamoDB item layouts are `data`.
-```
-
-**Example: `factory/lenses/security.md`.** Points the security reviewer at the hot spots:
-
-```markdown
-Hot spots in this project:
-
-- Passwords: Argon2id params, constant-time compares; passwords or hashes never logged.
-- Sessions: only token hashes are stored; cookies are `__Host-`, HttpOnly, Secure,
-  SameSite; revocation takes effect immediately.
-- Sign-in gives identical responses for "unknown email" and "wrong password".
-- SQL goes through `DataApi` with named parameters, never string formatting.
-- Secrets come from Secrets Manager, never from env literals.
-```
-
-**Example: `factory/lenses/approver.md`.** Changes a person must always sign off,
-even when every reviewer said PASS:
+Write short bullets a reviewer can check against a diff, naming real files, functions
+and rules. A reviewer can check "every query goes through `DataApi` with named
+parameters"; it can do nothing with "write secure code". Setup steps and commands go
+in `AGENTS.md`, not in lenses. For example, `factory/lenses/approver.md`:
 
 ```markdown
 Escalate when the change:
@@ -459,72 +565,58 @@ Escalate when the change:
 - changes OIDC behaviour (redirect URI matching, token claims, PKCE).
 ```
 
-Setup steps, commands and repo layout go in `AGENTS.md`, which every agent reads.
-Lenses are only for what a reviewer should look for.
-
-Agents read lenses from your main checkout, not from the job's branch, and
+Agents read lenses from your main checkout, not the job's branch, and
 `factory/lenses/` is in `protected_paths`, so a builder can't weaken the rules its
-own work is judged by.
+own work is judged by. Fill in `intake.md` and `approver.md` first, then a reviewer's
+lens when you notice it missing something. [`sample_repo/factory/lenses/`](sample_repo/factory/lenses/)
+and [`examples/yh-better-auth/lenses/`](examples/yh-better-auth/lenses/) are full sets.
 
-Fill in `intake.md` and `approver.md` first, then a reviewer's lens when you notice
-it missing something specific to your repo. Delete any you'll never use. See
-[`examples/yh-better-auth/lenses/`](examples/yh-better-auth/lenses/) for a full real set.
+### The starter files
 
-### Example project: yh-better-auth
+`install.sh` copies these from `templates/` into your repo, only where you don't have
+the file yet:
 
-`examples/yh-better-auth/` holds the real lenses and `checks.sh` from
-yh-better-auth, a private project that
-already runs on this factory. It is a sign-in service (an OIDC identity
-provider: it handles passwords, sessions and single sign-on for other apps),
-written in Python and deployed on AWS serverless. That is why its lenses talk
-about password hashing, cookies, IAM and database migrations.
+- **`AGENTS.md`** (from `AGENTS.example.md`; skipped if you have `AGENTS.md` or
+  `CLAUDE.md`): layout, setup, how to run and check the project, and code style.
+  Its agentic AI section covers Strands agents on AgentCore Runtime, inbound access
+  (a Cognito machine-to-machine token, or a backend-for-frontend that signs with
+  SigV4), agent tools versus shared connectors behind AgentCore Gateway, AgentCore
+  Memory, outbound authentication through AgentCore Identity (API key, OAuth 2LO,
+  3LO, on-behalf-of), Bedrock Guardrails, AgentCore Evaluations, and Powertools
+  logging and X-Ray tracing, naming the SDK calls to use.
+- **`design/requirements.md`** (from `requirements.example.md`): problem and goals,
+  users and outside systems, use cases (U1…), functional requirements (F1…),
+  non-functional requirements (NFR-1…: volume, latency, availability, security,
+  residency, retention, cost), constraints, out of scope and open questions.
+- **`design/architecture.md`** (from `architecture.example.md`): one section per
+  concern, each with a table to fill in and the choices to make in a comment:
+  context, requirements coverage, components, data flows, the API (HTTP or REST,
+  sync or async), messaging (SQS standard or FIFO, dead-letter queues, SNS fan-out,
+  EventBridge, Step Functions), data stores (DynamoDB, Aurora Serverless v2, S3),
+  compute, outside services, failure handling, security, observability,
+  environments, cost, decisions, milestones and rules for new work. The architect
+  agent fills it in and deletes the comments.
 
-It shows the level of detail that works. `install.sh` never copies `examples/`.
-To use it as a starting point, copy the files into your repo and rewrite every
-bullet for your own project:
+### The design script
 
-```bash
-cp examples/yh-better-auth/lenses/*.md  <your-repo>/factory/lenses/
-cp examples/yh-better-auth/checks.sh    <your-repo>/factory/checks.sh
-```
+`/architect` drives `architect/bin/design`, the only thing that changes a design's
+state. You can run it yourself from your repo's root to see what's happening or to
+recover from an error:
 
-### Example design: countdown-notes
+| Command | Stage change | What it does |
+|---------|--------------|--------------|
+| `echo "<brief>" \| design create "<title>"` | → clarify | Checks `design/requirements.md` exists, creates the branch `architect/<id>`, its worktree in `.worktrees/` and the folder `architect/jobs/<id>/` |
+| `design advance <id> answering` or `designing` | clarify → | Moves on after the agent writes `questions.md`; refuses the wrong one |
+| `echo "<answers>" \| design answers <id>` | → designing | Saves your answers as `answers-<k>.md` |
+| `design advance <id> review` | designing → review | Checks `design.md` says `STATUS: READY`, that only design files changed, and that the plan parses (fields, sizes XS, S or M, no missing or circular dependencies); then pushes and opens the PR |
+| `echo "<feedback>" \| design feedback <id>` | review → designing | Saves your feedback for the agent; the next `advance review` updates the same PR |
+| `echo "<note>" \| design rerun <id>` | review, merged or issued → designing | Collects your hand edits (from your base branch after a merge, or from the PR's branch while it's open) and gives the agent their diff |
+| `echo "<change>" \| design revise <id>` | merged or issued → designing | A change in words, on a new branch |
+| `design issues <id>` | merged → issued | Files or updates the issues from the plan on the base branch; safe to re-run |
+| `design release <id>` | issued → released | Labels every issue `factory` |
+| `design status` | | Every design, its stage, its PR and what it waits for |
 
-`examples/countdown-notes/design/` shows what the architect's documents look like
-for a small app: a countdown to a goal date, set as a number of months, with a
-private note for each day. It uses API Gateway, Python Lambda functions and
-DynamoDB, with a React and Vite frontend on Amplify Hosting deployed from S3.
-
-- [`requirements.md`](examples/countdown-notes/design/requirements.md): the
-  filled-in requirements starter, with use cases, rules (such as how 31 January
-  plus one month ends on 28 February) and non-functional requirements with numbers.
-- [`architecture.md`](examples/countdown-notes/design/architecture.md): the design
-  the architect would write from it: components, data flows, the DynamoDB key
-  design and access patterns, the API, failure handling, security, and the
-  decisions behind them, such as computing days left in the browser.
-- [`plans/001-countdown-notes.md`](examples/countdown-notes/design/plans/001-countdown-notes.md):
-  the plan of 11 issues in three milestones, in the format `architect/bin/design`
-  checks, with dependencies and a `Deploy:` line.
-
-In a real repo these files live in `design/`; the architect writes the last two.
-
-## Upgrade
-
-```bash
-cd software-factory && git pull
-./install.sh /path/to/your-repo --upgrade
-```
-
-`--upgrade` refreshes the engine (`factory/bin/`, `.claude/agents/`, the skills and
-the dashboard) and adds any new files. It never changes `config.json`, `checks.sh`,
-`factory/lenses/` or `AGENTS.md`, so when a release adds a config entry, add it to
-your `config.json` yourself. For example, repos installed before the build skills
-existed need `.claude/skills/build-*` added to `protected_paths`, and repos installed
-before the architect need `design/architecture.md`, `design/requirements.md`, `design/capabilities/*`
-and `design/plans/*`. (The upgrade adds `/architect/jobs/` to `.gitignore` itself.) Review the diff
-before committing.
-
-## Safety model
+### Safety model
 
 - **Only trusted people can start a build.** The factory only works on issues labeled
   `factory`, and on GitHub only people with triage or write access to the repo can add
@@ -550,7 +642,8 @@ before committing.
   escalates whatever your `approver.md` lens lists, and anything the spec's
   boundaries say needs a person's sign-off.
 
-## Limits
+
+### Limits
 
 - **Your checks must run on their own, with nobody at the keyboard.** The factory runs
   `factory/checks.sh` by itself, so it can't click through a login screen, answer a
@@ -567,7 +660,40 @@ before committing.
 - **One PR per issue.** If an issue is too big, intake accepts a smaller first piece
   and says what it left out.
 
-## Credits
+
+### Upgrade
+
+```bash
+cd software-factory && git pull
+./install.sh /path/to/your-repo --upgrade
+```
+
+`--upgrade` refreshes the engine (`factory/bin/`, `architect/bin/`, `.claude/agents/`,
+the skills and the dashboard), adds new files and `.gitignore` entries, and never
+changes `config.json`, `checks.sh`, `factory/lenses/`, `AGENTS.md` or `design/`. When
+a release adds a config entry, add it to your `config.json` yourself: repos installed
+before the build skills need `.claude/skills/build-*` in `protected_paths`, and repos
+installed before the architect need `design/architecture.md`,
+`design/requirements.md`, `design/capabilities/*` and `design/plans/*`. Review the
+diff before committing.
+
+### Samples
+
+- **[`sample_repo/`](sample_repo/)**: a whole application repo as `install.sh` leaves
+  it, with the owner's files filled in for Countdown Notes (a countdown to a goal
+  date with a private note per day, on API Gateway, Python Lambda, DynamoDB, and
+  React on Amplify): `AGENTS.md`, `checks.sh`, all nine lenses, and a design with its
+  plan. Its design documents were written by hand to show the format.
+  [`sample_repo/README.md`](sample_repo/README.md) says where each file came from.
+  `tests/test_install.sh` fails if its copied files drift from `template/`.
+- **[`examples/yh-better-auth/`](examples/yh-better-auth/)**: the real lenses and
+  `checks.sh` of yh-better-auth, a private Python sign-in service (OIDC, passwords,
+  sessions, single sign-on) on AWS serverless that runs on this factory. That's why
+  its lenses talk about password hashing, cookies and IAM.
+
+Neither is ever installed; copy from them by hand.
+
+### Credits
 
 The skills in `template/.claude/skills/` are adapted from these open-source
 projects and rewritten for the factory. Each skill names its source and the commit
@@ -584,39 +710,22 @@ the skills that use them.
 | `review-performance` | performance reviewer | The performance and data-migration specialists and review checklist from [garrytan/gstack](https://github.com/garrytan/gstack), and ponytail-review from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | MIT |
 | `review-security` | security reviewer | The security-audit skill from [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) (commit c1c8a8c) | MIT |
 
-## Tests
+
+### Tests
 
 ```bash
-bash tests/test_install.sh                                   # installs into a temp repo and checks it
+bash tests/test_install.sh                                   # installs into a temp repo, checks it and sample_repo/
 python3 -m unittest discover -s template/factory/tests -v    # the factory's own tests
-python3 -m unittest discover -s template/architect/tests -v  # the architect's plan format and dependency queueing
+python3 -m unittest discover -s template/architect/tests -v  # the plan format, rerun and dependency queueing
 ```
 
-## Layout
+### Layout
 
-Three folders have similar names but different jobs:
-
-- **`template/`: both modules.** Everything in here is copied into your repo by
-  `install.sh`, keeping the same folder structure. The agents and the `/factory` and
-  `/architect` commands go to `.claude/`; the builder's scripts, config, checks and
-  dashboard go to `factory/`; the architect's script goes to `architect/`.
-- **`templates/`: starter docs.** `install.sh` copies each into your repo only if
-  you don't have it yet:
-  - `AGENTS.example.md` becomes `AGENTS.md` (skipped if you have `AGENTS.md` or
-    `CLAUDE.md`): how to set up, run and check the project, and its code style for
-    the backend, the frontend and agentic AI applications. Every agent reads it
-    first.
-  - `requirements.example.md` becomes `design/requirements.md`: what the system must
-    do. You write it; the architect designs from it.
-  - `architecture.example.md` becomes `design/architecture.md`: the design. The
-    architect writes it; the builder builds within it.
-  See [The two templates](#the-two-templates) for what goes in the last two.
-- **`examples/`: reference only, never installed.** Filled-in files to copy from by
-  hand: lenses and a real `checks.sh` from
-  [yh-better-auth](#example-project-yh-better-auth), and a full set of design
-  documents for a sample app, [countdown-notes](#example-design-countdown-notes).
-
-The rest of the repo is the installer (`install.sh`) and its test (`tests/`).
+- **`template/`**: both modules, copied into your repo by `install.sh` with the same
+  structure.
+- **`templates/`**: the starter files (see above).
+- **`sample_repo/`** and **`examples/`**: reference only (see Samples).
+- **`install.sh`** and **`tests/`**: the installer and its test.
 
 ```
 template/               copied into your repo by install.sh
@@ -633,7 +742,8 @@ template/               copied into your repo by install.sh
 templates/AGENTS.example.md   a starter AGENTS.md
 templates/architecture.example.md   a starter design/architecture.md
 templates/requirements.example.md   a starter design/requirements.md
-examples/               reference only (never installed): yh-better-auth's lenses and checks.sh; countdown-notes' design documents
+examples/               reference only (never installed): yh-better-auth's lenses and checks.sh
+sample_repo/            reference only (never installed): a full install for the Countdown Notes app
 install.sh              install and upgrade
 tests/test_install.sh   smoke test
 ```

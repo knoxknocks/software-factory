@@ -16,13 +16,15 @@ Usage:
   design answers <id>           your answers to the architect's questions, or to a BLOCKED design (stdin) → designing
   design feedback <id>          your feedback on the design PR (stdin) → designing
   design issues <id>            merged → issued: make the issues match the merged plan (safe to re-run)
-  design revise <id>            issued → designing on a new branch, with what to change (stdin)
+  design rerun <id>             merged or issued → designing on a new branch, after you edit design/ in your
+                                repo and push it; an optional note on stdin (also works on an open PR's branch)
+  design revise <id>            merged or issued → designing on a new branch, with what to change (stdin)
   design release <id>           issued → released: label every issue for the factory
   design status                 every design, and what it is waiting for
 
 Stages: clarify → answering → designing → review → merged → issued → released
         (clarify → designing when the architect has no questions;
-         review → designing on feedback; issued → designing on revise)
+         review → designing on feedback; merged or issued → designing on rerun or revise)
 """
 
 import json
@@ -39,9 +41,12 @@ CONFIG = json.loads((REPO / "factory" / "config.json").read_text())
 BASE = CONFIG["base_branch"]
 QUEUE_LABEL = CONFIG["labels"]["queue"]
 
-# Files a design PR may change. Anything else is a build job's work.
+# Files a design PR may change. Anything else is a build job's work. The
+# architect never edits design/requirements.md; a person may, by hand, on the
+# design branch, and `rerun` then redesigns around the edit.
 DESIGN_PATHS = (r"^design/architecture\.md$", r"^design/capabilities/[^/]+\.md$", r"^design/plans/[^/]+\.md$",
-                r"^AGENTS\.md$")
+                r"^design/requirements\.md$", r"^AGENTS\.md$")
+HAND_EDIT_PATHS = ["design", "AGENTS.md"]
 
 TRANSITIONS = {
     "clarify": {"answering", "designing"},
@@ -265,12 +270,14 @@ def advance(design, stage):
         paths = changed_paths(design)
         require(paths, "the branch changes nothing")
         stray = [p for p in paths if not any(re.match(rx, p) for rx in DESIGN_PATHS)]
-        require(not stray, "a design may only change design/architecture.md, design/capabilities/*.md, "
-                f"design/plans/*.md and AGENTS.md; this branch also changes: {', '.join(stray)}")
+        require(not stray, "a design may only change design/requirements.md, design/architecture.md, "
+                f"design/capabilities/*.md, design/plans/*.md and AGENTS.md; this branch also changes: {', '.join(stray)}")
         plan = plan_path(design, design["worktree"])
         require(plan.exists(), f"no plan at design/plans/{design['id']}.md")
         parse_plan(plan.read_text())
         open_or_update_pr(design)
+        # What the architect handed over, so `rerun` can show what a person changed since.
+        design["reviewed_head"] = git(design, "rev-parse", "HEAD").stdout.strip()
     if stage == "merged":
         require(pr_state(design) == "MERGED", f"PR #{design['pr']} isn't merged")
     design["stage"] = stage
@@ -354,16 +361,86 @@ def cmd_issues(design):
         design["issues"] = numbers
         save(design)
         print(f"{iid} = #{n} closed (no longer in the plan)")
+    design["issued_base"] = run(["git", "rev-parse", f"origin/{BASE}"]).stdout.strip()
+    save(design)
     if design["stage"] == "merged":
         save(advance(design, "issued"))
     print(f"{design['id']}: issued, {len(numbers)} issues; `design release {design['id']}` when the design is final")
 
 
+def hand_edit_diff(design, since):
+    return git(design, "diff", since, "HEAD", "--", *HAND_EDIT_PATHS).stdout
+
+
+def merge_or_refuse(design, ref, what):
+    res = git(design, "merge", "--no-edit", ref, check=False)
+    if res.returncode != 0:
+        conflicts = git(design, "diff", "--name-only", "--diff-filter=U").stdout.split()
+        git(design, "merge", "--abort", check=False)
+        raise Refused(f"merging {what} into {design['branch']} conflicts in {', '.join(conflicts) or 'some files'}; "
+                      f"resolve it in {design['worktree']} and commit, then run rerun again")
+
+
+def architect_version(design):
+    """The commit with the architect's last version of the design: recorded when
+    its PR was opened, or else the design branch's last commit."""
+    return design.get("reviewed_head") or git(design, "rev-parse", "HEAD").stdout.strip()
+
+
+def cmd_rerun(design, note):
+    if design["stage"] == "review" and pr_state(design) == "MERGED":
+        design = advance(design, "merged")
+        save(design)
+    if design["stage"] in {"merged", "issued"}:
+        # The usual path: the design PR is merged, the person edited design/ in their
+        # repo and pushed it. Redo the design from the base branch, on a new branch.
+        since = architect_version(design)
+        run(["git", "fetch", "origin", BASE])
+        diff = run(["git", "diff", since, f"origin/{BASE}", "--", *HAND_EDIT_PATHS]).stdout
+        require(diff.strip(), f"nothing in design/ or AGENTS.md on {BASE} differs from the architect's last "
+                "version: edit the files in your repo, commit and push them first")
+        return cmd_revise(design, rerun_text(note, diff))
+    require(design["stage"] == "review",
+            f"{design['id']} is {design['stage']}; rerun a design after its PR is opened")
+    # PR still open: edits on its branch (on GitHub, or in its worktree).
+    since = architect_version(design)
+    # 1. Uncommitted hand edits in the worktree.
+    dirty = git(design, "status", "--porcelain").stdout.splitlines()
+    if dirty:
+        paths = [line[3:] for line in dirty]
+        stray = [x for x in paths if not any(re.match(rx, x) for rx in DESIGN_PATHS)]
+        require(not stray, f"the worktree has edits outside the design files: {', '.join(stray)}")
+        git(design, "add", "--", *paths)
+        git(design, "commit", "-m", "Hand edits to the design")
+    # 2. Commits pushed to the PR branch (for example edited on GitHub).
+    git(design, "fetch", "origin", design["branch"], BASE)
+    merge_or_refuse(design, f"origin/{design['branch']}", "the PR branch")
+    # 3. Edits merged on the base branch since (for example to the requirements).
+    merge_or_refuse(design, f"origin/{BASE}", BASE)
+    diff = hand_edit_diff(design, since)
+    require(diff.strip(), "nothing in design/ or AGENTS.md changed since the architect's last version: "
+            "edit the files first, or give feedback instead")
+    path = next_numbered(design, "feedback")
+    path.write_text(rerun_text(note, diff))
+    design["stage"] = "designing"
+    design["updated"] = now()
+    save(design)
+    print(f"{design['id']}: designing, rerun with your hand edits in {path.name}")
+
+
+def rerun_text(note, diff):
+    return ("Rerun after hand edits. A person changed the design files by hand; the diff is below. "
+            "Their edits are decisions: keep them as they are, and change the rest of the design, "
+            "the plan and AGENTS.md to match.\n\n"
+            + (f"Their note: {note.strip()}\n\n" if note.strip() else "")
+            + "```diff\n" + diff.rstrip() + "\n```\n")
+
+
 def cmd_revise(design, text):
     require(design["stage"] != "released",
             f"{design['id']} is released and may be built: change it with a new design")
-    require(design["stage"] == "issued",
-            f"{design['id']} is {design['stage']}; revise a design after its issues are filed"
+    require(design["stage"] in {"merged", "issued"},
+            f"{design['id']} is {design['stage']}; revise a design after its PR is merged"
             + (" (in review: give feedback instead)" if design["stage"] == "review" else ""))
     require(text.strip(), "no revision on stdin: say what to change")
     k = design.get("revision", 0) + 1
@@ -433,6 +510,8 @@ def main(argv):
             cmd_input(load(args[0]), "feedback", sys.stdin.read(), {"review"})
         elif cmd == "issues" and len(args) == 1:
             cmd_issues(load(args[0]))
+        elif cmd == "rerun" and len(args) == 1:
+            cmd_rerun(load(args[0]), "" if sys.stdin.isatty() else sys.stdin.read())
         elif cmd == "revise" and len(args) == 1:
             cmd_revise(load(args[0]), sys.stdin.read())
         elif cmd == "release" and len(args) == 1:

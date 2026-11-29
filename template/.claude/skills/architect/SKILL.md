@@ -21,7 +21,8 @@ its message says why. Fix the cause or tell the user; never work around it.
 ```
 /architect <brief>        start a design (the brief says what this round covers; empty means everything)
 /architect                status: what each design waits for; files or updates the issues of merged designs
-/architect revise <id> <what to change>   change a design whose issues are filed but not released
+/architect rerun <id> [note]   redo a merged design around the user's own edits to design/ in their repo
+/architect revise <id> <what to change>   change a merged design in words, before release
 /architect release <id>   the design is final: label its issues for the factory
 /architect <anything>     answers to the architect's questions, feedback on a design PR, or a question
 ```
@@ -105,6 +106,24 @@ report the issues it filed, updated and closed; merging the PR was the user's
 approval. Then list what each other design waits for. For an issued design, say
 that its issues aren't built until the user runs `/architect release <id>`.
 
+**Rerun.** The user merged the design PR, edited `design/requirements.md`,
+`design/architecture.md`, a plan or `AGENTS.md` in their own repo, and committed and
+pushed it. (Edits pushed to a still-open design PR's branch work the same way.)
+Pass their note, if any, verbatim:
+
+```bash
+architect/bin/design rerun <id> <<'EOF'
+<their note, or nothing>
+EOF
+```
+
+It diffs their edits against the architect's last version, writes the diff into a
+feedback file, and starts a new branch from the base branch. If it refuses because
+nothing changed, tell the user to commit and push their edits first. Then spawn the
+architect in `design` mode (read the new worktree and branch from `design.json`)
+and continue from **Design done**: the result is a new design PR. When that is
+merged, run `architect/bin/design issues <id>` to file or update the issues.
+
 **Revise.** Pass what the user wants changed, verbatim:
 
 ```bash
@@ -126,9 +145,10 @@ issues that depend on it stay `blocked` until the user deploys it and adds the
 
 ## Guardrails
 
-- The architect changes only `design/architecture.md`, `design/capabilities/*.md`,
-  `design/plans/*.md` and `AGENTS.md`; `design advance review` refuses any other
-  change. It never touches `design/requirements.md` or code.
+- A design PR changes only `design/requirements.md`, `design/architecture.md`,
+  `design/capabilities/*.md`, `design/plans/*.md` and `AGENTS.md`;
+  `design advance review` refuses any other change. Only the user edits
+  `design/requirements.md`; the architect never does, and never touches code.
 - Issues are filed only from the plan as merged on the base branch, never from
   the unmerged branch.
 - Never release a design the user hasn't asked to release.

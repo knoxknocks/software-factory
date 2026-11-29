@@ -134,13 +134,26 @@ class TestReleaseLock(unittest.TestCase):
         with self.assertRaisesRegex(design.Refused, "new design"):
             design.cmd_revise({"id": "001-x", "stage": "released"}, "use SQS")
 
-    def test_revise_only_after_issues_are_filed(self):
+    def test_revise_only_after_the_pr_is_merged(self):
         with self.assertRaisesRegex(design.Refused, "give feedback instead"):
             design.cmd_revise({"id": "001-x", "stage": "review"}, "use SQS")
 
     def test_only_an_issued_design_can_be_released(self):
         with self.assertRaisesRegex(design.Refused, "only an issued design"):
             design.cmd_release({"id": "001-x", "stage": "merged", "issues": {"I1": 3}})
+
+
+class TestRerun(unittest.TestCase):
+
+    def test_a_design_still_being_written_cannot_rerun(self):
+        with self.assertRaisesRegex(design.Refused, "rerun a design after its PR is opened"):
+            design.cmd_rerun({"id": "001-x", "stage": "designing"}, "")
+
+    def test_rerun_text_carries_the_note_and_the_diff(self):
+        text = design.rerun_text("keep SQS", "-old\n+new\n")
+        self.assertTrue(text.startswith("Rerun after hand edits"))
+        self.assertIn("Their note: keep SQS", text)
+        self.assertIn("```diff\n-old\n+new\n```", text)
 
 
 class TestQueueDependencies(unittest.TestCase):
@@ -202,11 +215,11 @@ class TestDesignPaths(unittest.TestCase):
 
     def test_design_docs_are_allowed(self):
         for path in ("design/architecture.md", "design/capabilities/intake.md", "design/plans/001-x.md",
-                     "AGENTS.md"):
+                     "design/requirements.md", "AGENTS.md"):
             self.assertTrue(self.allowed(path), path)
 
     def test_code_and_requirements_are_not(self):
-        for path in ("design/requirements.md", "backend/app.py", "design/capabilities/sub/x.md",
+        for path in ("backend/app.py", "design/capabilities/sub/x.md",
                      "docs/AGENTS.md", "factory/config.json"):
             self.assertFalse(self.allowed(path), path)
 
