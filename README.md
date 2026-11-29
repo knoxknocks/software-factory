@@ -146,33 +146,45 @@ at pages; without it they review UI changes by reading the code.
 
 ## As the architect or product owner
 
-```mermaid
-flowchart TD
-    req["You write design/requirements.md<br/>commit and push"] --> start["/architect &lt;brief&gt;"]
-    start --> q["Agent asks up to 10 questions<br/>each with an assumed answer"]
-    q --> ans["You answer, or 'accept all'"]
-    ans --> draft["Agent writes design/architecture.md<br/>and the plan, opens a design PR"]
-    draft --> review{"You review the PR"}
-    review -- "change it in words" --> fb["/architect &lt;feedback&gt;"]
-    fb --> draft
-    review -- "good enough" --> merge["Merge on GitHub, then git pull"]
-    merge --> file["/architect<br/>files or updates the issues, on hold"]
-    file --> happy{"Design final?"}
-    happy -- "no: edit it yourself" --> edit["Edit design/ in your repo<br/>commit and push"]
-    edit --> rerun["/architect rerun 001"]
-    rerun --> draft
-    happy -- "no: say what to change" --> revise["/architect revise 001 ..."]
-    revise --> draft
-    happy -- "yes" --> release["/architect release 001<br/>issues get the factory label"]
-    release --> builder(["Builder: /factory run"])
-
-    classDef you fill:#fde68a,stroke:#b45309,color:#000
-    classDef agent fill:#bfdbfe,stroke:#1d4ed8,color:#000
-    class req,ans,review,merge,happy,edit,fb,revise you
-    class q,draft,file agent
+```text
+ [you]    Write design/requirements.md, commit and push
+              |
+              v
+ [you]    /architect <brief>
+              |
+              v
+ [agent]  Asks up to 10 questions, each with an assumed answer
+              |
+              v
+ [you]    Answer them, or "accept all"
+              |
+              v
+ [agent]  Writes design/architecture.md and the plan   <-----------------+
+          Opens a design pull request                                    |
+              |                                                          |
+              v                                                          |
+ [you]    Review the PR --- want changes? --> /architect <feedback> -----+
+              |                                                          |
+              | good enough                                              |
+              v                                                          |
+ [you]    Merge on GitHub, then git pull                                 |
+              |                                                          |
+              v                                                          |
+ [agent]  /architect files or updates the issues (on hold, no label)     |
+              |                                                          |
+              v                                                          |
+ [you]    Design final? --- no, I'll edit it --> edit design/, push, ----+
+              |                                  /architect rerun 001    |
+              |           --- no, in words ----> /architect revise 001 --+
+              | yes
+              v
+ [you]    /architect release 001   (issues get the factory label)
+              |
+              v
+          Builder: /factory run
 ```
 
-Yellow steps are yours; blue steps are the architect agent's.
+`[you]` steps are yours; `[agent]` steps are the architect agent's.
 
 You design the app with the architect agent, from your requirements to issues the
 builder can build. Nothing is built until you release, in step 22.
@@ -357,44 +369,53 @@ entry that names the decision it replaces.
 
 ## As the builder's operator
 
-```mermaid
-flowchart TD
-    issue(["Issue labeled factory<br/>released design, your label, or /factory &lt;request&gt;"]) --> run["/factory run"]
-    run --> deps{"Depends on: issues merged<br/>and deployed if needed?"}
-    deps -- "no" --> blocked["blocked: waits"]
-    blocked --> deps
-    deps -- "yes" --> intake["Intake: build, ask, or decline"]
-    intake -- "question" --> author["Author answers on the issue"]
-    author --> intake
-    intake -- "decline" --> rejected(["Rejected"])
-    intake -- "build" --> route["Route: pick reviewers"]
-    route --> spec["Spec: acceptance criteria"]
-    spec --> build["Build: slices, test first, commits, draft PR"]
-    build --> gate{"Gate: factory/checks.sh"}
-    gate -- "fail" --> build
-    gate -- "pass" --> rev{"Reviewers, in parallel"}
-    rev -- "changes" --> build
-    rev -- "all pass" --> approve{"Approver"}
-    approve -- "approve" --> you{"You review the PR"}
-    approve -- "escalate" --> you
-    you -- "/factory feedback on #n" --> build
-    you -- "merge" --> merged(["Merged"])
-    merged --> deploy{"Issue has a Deploy: line?"}
-    deploy -- "yes" --> dep["You deploy, then add<br/>factory:deployed"]
-    dep --> next(["Dependent issues can start"])
-    deploy -- "no" --> next
-
-    classDef you fill:#fde68a,stroke:#b45309,color:#000
-    classDef agent fill:#bfdbfe,stroke:#1d4ed8,color:#000
-    classDef script fill:#e5e7eb,stroke:#374151,color:#000
-    class run,author,you,dep you
-    class intake,spec,build,rev,approve agent
-    class deps,route,gate,blocked script
+```text
+ [you]     Issue labeled factory
+           (released design, your own label, or /factory <request>)
+               |
+               v
+ [you]     /factory run
+               |
+               v
+ [script]  Depends on: issues merged (and deployed, if needed)?
+               |   no --> blocked: waits for them
+               | yes
+               v
+ [agent]   Intake: build it, ask the author, or decline
+               |   ask -----> author answers on the issue --> back to intake
+               |   decline -> rejected
+               | build
+               v
+ [script]  Route: pick reviewers from the risk rating
+               |
+               v
+ [agent]   Spec: acceptance criteria and boundaries
+               |
+               v
+ [agent]   Build: plan slices, test first, commit, draft PR   <----------+
+               |                                                         |
+               v                                                         |
+ [script]  Gate: factory/checks.sh --- fail -----------------------------+
+               | pass                                                    |
+               v                                                         |
+ [agent]   Reviewers, in parallel ---- any asks for changes -------------+
+               | all pass                                                |
+               v                                                         |
+ [agent]   Approver: approve, or escalate with a question                |
+               |                                                         |
+               v                                                         |
+ [you]     Review the PR --- /factory feedback on #n --------------------+
+               | merge
+               v
+ [you]     Issue has a Deploy: line? --- yes --> deploy it, then add
+               | no                              factory:deployed
+               v                                     |
+           Issues that depend on it can start  <-----+
 ```
 
-Yellow steps are yours; blue steps are agents; grey steps are scripts. After
-`max_rounds` failed attempts (3 by default) a job stops and waits for you instead
-of going back to the builder again.
+`[you]` steps are yours, `[agent]` steps are agents, `[script]` steps are scripts.
+After `max_rounds` failed attempts (3 by default) a job stops and waits for you
+instead of going back to the builder again.
 
 You run the builder, which turns each released issue into a reviewed pull request.
 The steps continue from the architect's. Without the architect, give it issues
