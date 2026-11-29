@@ -344,6 +344,23 @@ before committing.
 - **One PR per issue.** If an issue is too big, intake accepts a smaller first piece
   and says what it left out.
 
+## Credits
+
+The skills in `template/.claude/skills/` are adapted from these open-source
+projects and rewritten for the factory. Each skill names its source and the commit
+it came from at the top of its `SKILL.md`, and the MIT licences are copied next to
+the skills that use them.
+
+| Skill | Used by | Adapted from | Licence |
+|-------|---------|--------------|---------|
+| `build-incremental` | builder | `incremental-implementation` from [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) (commit e997ac5) | MIT |
+| `build-tdd` | builder | `test-driven-development` from [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) (commit e997ac5) | MIT |
+| `review-correctness` | code reviewer | The pre-landing review checklist and the state-machine, data-migration and API-contract specialists from [garrytan/gstack](https://github.com/garrytan/gstack) (commit 3c15b72), and ponytail-review from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) (commit 96608e0) | MIT |
+| `review-test-coverage` | code reviewer | The testing and state-machine specialists and review checklist from [garrytan/gstack](https://github.com/garrytan/gstack), and ponytail-review from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | MIT |
+| `review-code-quality` | code reviewer | Ideas from the "thermo-nuclear code quality review" skill in Cursor's cursor-team-kit, [cursor/plugins](https://github.com/cursor/plugins) | Adapted from its ideas; no licence file shipped |
+| `review-performance` | performance reviewer | The performance and data-migration specialists and review checklist from [garrytan/gstack](https://github.com/garrytan/gstack), and ponytail-review from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | MIT |
+| `review-security` | security reviewer | The security-audit skill from [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) (commit c1c8a8c) | MIT |
+
 ## Tests
 
 ```bash
