@@ -6,7 +6,8 @@
   "labels": {
     "queue": "factory",
     "needs_info": "factory:needs-info",
-    "needs_human": "factory:needs-human"
+    "needs_human": "factory:needs-human",
+    "deployed": "factory:deployed"
   },
   "routing": {
     "low": {
@@ -43,6 +44,10 @@
     "factory/lenses/*",
     ".claude/skills/review-*",
     ".claude/skills/build-*",
+    "design/architecture.md",
+    "design/requirements.md",
+    "design/capabilities/*",
+    "design/plans/*",
     ".github/workflows/*"
   ],
   "ports": {

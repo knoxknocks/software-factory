@@ -606,6 +606,51 @@ def cmd_create(number):
     print(job_id)
 
 
+DEPENDS = re.compile(r"^Depends on:\s*(.+)$", re.M | re.I)
+
+
+def dependencies(body):
+    """Issue numbers on a `Depends on: #12, #13` line (architect/bin/design writes it)."""
+    return [int(n) for line in DEPENDS.findall(body or "") for n in re.findall(r"#(\d+)", line)]
+
+
+DEPLOY = re.compile(r"^Deploy:\s*\S", re.M | re.I)
+DEPLOYED = LABELS.get("deployed", "factory:deployed")
+
+
+def blockers(body, info_of):
+    """The dependencies that still hold an issue back, as (number, why).
+
+    A dependency is done when its issue is closed, which merging its PR does. One
+    whose description has a `Deploy:` line must also be live first: it holds its
+    dependents until a person adds the deployed label to it."""
+    out = []
+    for n in dependencies(body):
+        info = info_of(n)
+        if info["state"] != "CLOSED":
+            out.append((n, "open"))
+        elif DEPLOY.search(info["body"] or "") and DEPLOYED not in info["labels"]:
+            out.append((n, "merged, not deployed"))
+    return out
+
+
+def waiting_counts(issues):
+    """For each open issue, how many other open issues depend on it, directly or
+    through others. The queue starts the issue that unblocks the most first."""
+    deps = {i["number"]: set(dependencies(i.get("body"))) for i in issues}
+    counts = {}
+    for n in deps:
+        seen, todo = set(), [m for m, d in deps.items() if n in d]
+        while todo:
+            m = todo.pop()
+            if m in seen or m == n:
+                continue
+            seen.add(m)
+            todo.extend(k for k, d in deps.items() if m in d)
+        counts[n] = len(seen)
+    return counts
+
+
 def cmd_queue():
     """Rows in the order to start them. `resume` and `new` rows fit in the
     concurrency slots; the rest show as `hold` until a running job finishes."""
@@ -615,14 +660,34 @@ def cmd_queue():
         if j["stage"] not in TERMINAL and j["pr"] and pr_state(j) == "MERGED":
             save(advance(sync(j), "merged"))
     issues = gh_json("issue", "list", "--label", LABELS["queue"], "--state", "open",
-                     "--limit", "200", "--json", "number,title")
+                     "--limit", "200", "--json", "number,title,body,labels")
+    infos = {i["number"]: {"state": "OPEN", "body": i.get("body"),
+                           "labels": {l["name"] for l in i.get("labels", [])}} for i in issues}
+
+    def info_of(n):
+        if n not in infos:
+            i = gh_json("issue", "view", str(n), "--json", "state,body,labels")
+            infos[n] = {"state": i["state"], "body": i.get("body"),
+                        "labels": {l["name"] for l in i.get("labels", [])}}
+        return infos[n]
+
+    waiting = waiting_counts(issues)
+
     open_numbers = {i["number"] for i in issues}
     running_rows, replied_rows, new_rows, other_rows = [], [], [], []
-    for issue in sorted(issues, key=lambda i: i["number"]):
+    # Ready issues that unblock the most others go first; then the oldest.
+    for issue in sorted(issues, key=lambda i: (-waiting[i["number"]], i["number"])):
         n = issue["number"]
         j = jobs.get(n)
         if not j:
-            new_rows.append(("new", n, "-", "-", issue["title"]))
+            held = blockers(issue.get("body"), info_of)
+            if held:
+                other_rows.append(("blocked", n, "-", "-", "waiting for " + ", ".join(
+                    f"#{b} to be deployed (add the {DEPLOYED} label once it is live)"
+                    if why != "open" else f"#{b}" for b, why in held)))
+            else:
+                note = f"unblocks {waiting[n]}" if waiting[n] else issue["title"]
+                new_rows.append(("new", n, "-", "-", note))
         elif j["stage"] == "needs-info":
             if replied_since_question(fetch_issue(n)):
                 replied_rows.append(("resume", n, j["id"], j["stage"], "author replied"))

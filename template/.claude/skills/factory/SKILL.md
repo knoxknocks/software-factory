@@ -167,7 +167,10 @@ then moves the job to `merged`; stop any agents still running for it.
 
 1. Run `factory/bin/job queue`. Each line is `action  issue  job  stage  note`:
    `resume` (pick it up from its stage), `new` (no job yet), `hold` (no free
-   slot), `wait` (needs the author or you) or `skip`. The script enforces
+   slot), `wait` (needs the author or you), `blocked` (a `Depends on:` issue is
+   still open, or merged but has a `Deploy:` line and no `factory:deployed` label
+   yet) or `skip`. `new` lines come in the order to start them: the issue that
+   the most others wait on first. The script enforces
    `concurrency`: every job in a running stage holds a slot, and only as many
    `new` and replied `needs-info` lines as there are free slots come out as
    `new` or `resume`; the rest are `hold`. `job create` and the

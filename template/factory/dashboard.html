@@ -54,6 +54,11 @@
     display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 12px;
     padding: 20px 32px 40px; align-items: start;
   }
+  .design-board { grid-template-columns: repeat(6, minmax(0, 1fr)); padding-bottom: 8px; }
+  .section-head {
+    padding: 20px 32px 0; font-family: var(--mono); font-size: 12px; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .06em;
+  }
   .col { min-width: 0; }
   .col-head {
     display: flex; align-items: center; gap: 8px; padding: 0 2px 10px;
@@ -238,6 +243,7 @@
     header { padding: 20px 16px 4px; }
     .banner { margin: 12px 16px 0; }
     .board { grid-template-columns: 1fr; padding: 16px 16px 32px; }
+    .section-head { padding: 16px 16px 0; }
     footer { padding: 0 16px 24px; }
     .d-head { padding: 16px; }
     .d-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
@@ -258,11 +264,17 @@
   <div class="status" id="status">connecting…</div>
 </header>
 <div id="banner"></div>
+<div id="design-wrap" hidden>
+  <div class="section-head">Designs · /architect</div>
+  <main class="board design-board" id="designs"></main>
+  <div class="section-head">Builds · /factory</div>
+</div>
 <main class="board" id="board"></main>
 <footer>
   <span>/factory run</span>
   <span>/factory run &lt;n&gt;</span>
   <span>/factory &lt;anything&gt;</span>
+  <span>/architect</span>
   <span id="totals"></span>
 </footer>
 
@@ -294,6 +306,19 @@ const COLUMNS = [
   { label: 'Done', who: 'merged · rejected', stages: ['merged', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
+// architect/bin/design writes architect/jobs/<id>/design.json. Serve from the repo
+// root so the dashboard can reach it; served from factory/ it shows builds only.
+const DESIGN_COLUMNS = [
+  { label: 'Clarify', who: 'architect · opus', stages: ['clarify'] },
+  { label: 'Your answers', who: 'you', stages: ['answering'], cls: 'human' },
+  { label: 'Design', who: 'architect · opus', stages: ['designing'] },
+  { label: 'Your review', who: 'you: merge the PR', stages: ['review', 'merged'], cls: 'human' },
+  { label: 'Filed', who: 'you: release or revise', stages: ['issued'], cls: 'human' },
+  { label: 'Released', who: 'built by /factory', stages: ['released'], cls: 'merged-col' },
+]
+const DESIGN_LIVE = new Set(['clarify', 'designing'])
+const DESIGN_HUMAN = new Set(['answering', 'review', 'merged', 'issued'])
+const DESIGNS = '../architect/jobs/'
 const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merging'])
 const SHORT = { code: 'code', ux: 'ux', ui: 'ui', security: 'sec' }
 
@@ -302,7 +327,10 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
 let jobs = []
+let designs = []
 let lastRender = ''
+let lastDesignRender = ''
+let openKind = 'job'
 const roundCache = new Map() // "<job>/<n>" -> verdicts of a finished round
 let openJobId = null
 let openPath = null
@@ -437,7 +465,9 @@ async function poll() {
   const status = $('status')
   try {
     jobs = await loadJobs()
+    designs = await loadDesigns()
     await render()
+    renderDesigns()
     if (openJobId) await refreshDrawer()
     status.className = 'status'
     status.innerHTML = `<span class="dot"></span>jobs/ · ${new Date().toLocaleTimeString()}`
@@ -460,6 +490,75 @@ async function loadJobs() {
   return Promise.all(ids.map(async (id) => JSON.parse(await fetchText(`jobs/${id}/job.json`))))
 }
 
+async function loadDesigns() {
+  let listing
+  try { listing = await fetchText(DESIGNS) } catch { return [] }
+  const doc = new DOMParser().parseFromString(listing, 'text/html')
+  const ids = [...doc.querySelectorAll('a')]
+    .map((a) => decodeURIComponent(a.getAttribute('href')))
+    .filter((h) => h.endsWith('/'))
+    .map((h) => h.slice(0, -1))
+    .sort()
+  const out = await Promise.all(ids.map(async (id) => {
+    try { return JSON.parse(await fetchText(`${DESIGNS}${id}/design.json`)) } catch { return null }
+  }))
+  return out.filter(Boolean)
+}
+
+function designEnded(d) { return d.stage === 'released' ? d.updated : null }
+
+function designLinks(d) {
+  const out = []
+  if (d.pr) out.push(link(d.pr_url, `PR #${d.pr}`))
+  const n = Object.keys(d.issues || {}).length
+  if (n) out.push(`<span>${n} issues</span>`)
+  return out.join('')
+}
+
+function designCard(d) {
+  const live = DESIGN_LIVE.has(d.stage)
+  const human = DESIGN_HUMAN.has(d.stage)
+  const [num, ...slug] = d.id.split('-')
+  const hint = d.stage === 'answering' ? 'answer in your session: /architect &lt;answers&gt;'
+    : d.stage === 'review' ? `merge PR #${d.pr} to approve<br>or give feedback: /architect &lt;anything&gt;`
+    : d.stage === 'merged' ? 'run /architect to file the issues'
+    : d.stage === 'issued' ? `not built yet: /architect release ${esc(d.id)}<br>or /architect revise ${esc(d.id)} &lt;change&gt;` : ''
+  return `
+    <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${d.stage === 'released' ? 'done' : ''}"
+             data-design="${esc(d.id)}" tabindex="0">
+      <div class="card-top">
+        ${live ? '<span class="pulse" aria-label="running"></span>' : ''}
+        <span class="num">${esc(num)} · ${esc(slug.join('-'))}</span>
+        ${human ? '<span class="flag">your call</span>' : ''}
+      </div>
+      <p class="feature">${esc(d.title)}</p>
+      <div class="links">${designLinks(d)}</div>
+      <div class="meta"><span>${elapsed({ started: d.started, ended: designEnded(d) })}</span></div>
+      ${hint ? `<div class="hint">${hint}</div>` : ''}
+    </article>`
+}
+
+function renderDesigns() {
+  $('design-wrap').hidden = designs.length === 0
+  const cards = new Map(DESIGN_COLUMNS.map((c) => [c, []]))
+  for (const d of designs) {
+    const col = DESIGN_COLUMNS.find((c) => c.stages.includes(d.stage))
+    if (col) cards.get(col).push(designCard(d))
+  }
+  const html = DESIGN_COLUMNS.map((c) => `
+    <section class="col ${c.cls || ''}">
+      <div class="col-head">
+        <h2>${c.label}</h2><span class="who">${c.who}</span>
+        <span class="count">${cards.get(c).length || ''}</span>
+      </div>
+      ${cards.get(c).reverse().join('') || '<div class="empty">—</div>'}
+    </section>`).join('')
+  if (html !== lastDesignRender) {
+    lastDesignRender = html
+    $('designs').innerHTML = html
+  }
+}
+
 // ---- Drawer --------------------------------------------------------------
 
 // python -m http.server serves an HTML index for directories; read its links.
@@ -474,7 +573,8 @@ async function listFiles(dir) {
   return out
 }
 
-const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md']
+const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md',
+  'brief.md', 'questions.md', 'design.md']
 const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
 
 function fileRank(path) {
@@ -501,13 +601,22 @@ function tone(first) {
 const firstLines = new Map()
 
 async function refreshDrawer() {
-  const job = jobs.find((j) => j.id === openJobId)
-  if (!job) return
-  $('d-num').textContent = `${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · $${Number(job.cost_usd).toFixed(2)} · ${elapsed(job)}`
-  $('d-title').textContent = job.title
-  $('d-links').innerHTML = links(job)
-
-  const base = `jobs/${job.id}/`
+  let base
+  if (openKind === 'design') {
+    const d = designs.find((x) => x.id === openJobId)
+    if (!d) return
+    $('d-num').textContent = `${d.id} · ${d.stage} · ${elapsed({ started: d.started, ended: designEnded(d) })}`
+    $('d-title').textContent = d.title
+    $('d-links').innerHTML = designLinks(d)
+    base = `${DESIGNS}${d.id}/`
+  } else {
+    const job = jobs.find((j) => j.id === openJobId)
+    if (!job) return
+    $('d-num').textContent = `${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · $${Number(job.cost_usd).toFixed(2)} · ${elapsed(job)}`
+    $('d-title').textContent = job.title
+    $('d-links').innerHTML = links(job)
+    base = `jobs/${job.id}/`
+  }
   const files = sortFiles(await listFiles(base))
   if (!openPath || !files.includes(openPath)) openPath = files[0] || null
 
@@ -536,11 +645,12 @@ async function refreshDrawer() {
 
   if (text !== openText) {
     openText = text
-    $('d-doc').innerHTML = text === null ? '<p class="note">Intake hasn’t written anything yet.</p>' : markdown(text)
+    $('d-doc').innerHTML = text === null ? '<p class="note">Nothing written yet.</p>' : markdown(text)
   }
 }
 
-async function openDrawer(id) {
+async function openDrawer(id, kind = 'job') {
+  openKind = kind
   openJobId = id
   openPath = null
   openText = undefined
@@ -561,6 +671,8 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('a')) return
   const cardEl = e.target.closest('[data-job]')
   if (cardEl) return openDrawer(cardEl.dataset.job)
+  const designEl = e.target.closest('[data-design]')
+  if (designEl) return openDrawer(designEl.dataset.design, 'design')
   const fileEl = e.target.closest('[data-file]')
   if (fileEl) {
     openPath = fileEl.dataset.file
@@ -574,6 +686,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') return closeDrawer()
   const cardEl = e.target.closest?.('[data-job]')
   if (cardEl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrawer(cardEl.dataset.job) }
+  const designEl = e.target.closest?.('[data-design]')
+  if (designEl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrawer(designEl.dataset.design, 'design') }
 })
 
 // ---- Markdown (just enough for the factory's files) ---------------------

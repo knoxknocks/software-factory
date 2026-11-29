@@ -30,13 +30,14 @@ pass "no agent uses fable"
 R="$T/repo"; mkdir "$R"; git -C "$R" init -q; git -C "$R" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 "$HERE/install.sh" "$R" --no-labels >/dev/null
 for f in factory/bin/job factory/bin/gate factory/bin/route factory/checks.sh factory/config.json \
-         factory/dashboard.html factory/lenses/README.md .claude/skills/factory/SKILL.md AGENTS.md \
+         factory/dashboard.html factory/lenses/README.md .claude/skills/factory/SKILL.md AGENTS.md design/architecture.md design/requirements.md \
+         architect/bin/design .claude/agents/architect.md .claude/skills/architect/SKILL.md \
          .claude/agents/intake.md .claude/agents/builder.md .claude/agents/approver.md \
          .claude/agents/spec-writer.md .claude/agents/reviewer-code.md .claude/agents/reviewer-security.md; do
   [ -e "$R/$f" ] || fail "missing $f"
 done
-[ -x "$R/factory/bin/job" ] && [ -x "$R/factory/checks.sh" ] || fail "scripts not executable"
-grep -qxF "/factory/jobs/" "$R/.gitignore" && grep -qxF "/.worktrees/" "$R/.gitignore" || fail ".gitignore entries"
+[ -x "$R/factory/bin/job" ] && [ -x "$R/architect/bin/design" ] && [ -x "$R/factory/checks.sh" ] || fail "scripts not executable"
+grep -qxF "/factory/jobs/" "$R/.gitignore" && grep -qxF "/architect/jobs/" "$R/.gitignore" && grep -qxF "/.worktrees/" "$R/.gitignore" || fail ".gitignore entries"
 pass "install copies everything and ignores runtime state"
 
 # 3. idempotent
@@ -64,11 +65,13 @@ pass "unconfigured checks.sh fails"
 
 # 6. the factory's own tests run in the installed repo
 (cd "$R" && python3 -m unittest discover -s factory/tests -q) >/dev/null 2>&1 || fail "installed factory tests failed"
+(cd "$R" && python3 -m unittest discover -s architect/tests -q) >/dev/null 2>&1 || fail "installed architect tests failed"
 pass "installed factory tests pass"
 
 # 7. scripts at least start
 for s in job gate route; do
   python3 -m py_compile "$R/factory/bin/$s" || fail "$s does not compile"
 done
+python3 -m py_compile "$R/architect/bin/design" || fail "design does not compile"
 pass "scripts compile"
 echo "all good"

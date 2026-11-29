@@ -59,11 +59,11 @@ while IFS= read -r -d '' file; do
   esac
 done < <(find "$SRC" -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0)
 
-chmod +x "$TARGET/factory/bin/"* "$TARGET/factory/checks.sh" 2>/dev/null || true
+chmod +x "$TARGET/factory/bin/"* "$TARGET/architect/bin/"* "$TARGET/factory/checks.sh" 2>/dev/null || true
 
 # Runtime state must never be committed.
 GI="$TARGET/.gitignore"; touch "$GI"
-for line in "/factory/jobs/" "/.worktrees/"; do
+for line in "/factory/jobs/" "/architect/jobs/" "/.worktrees/"; do
   grep -qxF "$line" "$GI" || { printf '%s\n' "$line" >> "$GI"; echo "  ignore   $line"; }
 done
 
@@ -72,12 +72,25 @@ if [ ! -e "$TARGET/AGENTS.md" ] && [ ! -e "$TARGET/CLAUDE.md" ]; then
   cp "$HERE/templates/AGENTS.example.md" "$TARGET/AGENTS.md"; echo "  add      AGENTS.md (a starter: fill it in)"
 fi
 
+# design/requirements.md: what the architect designs from. Start one only if missing.
+if [ ! -e "$TARGET/design/requirements.md" ]; then
+  mkdir -p "$TARGET/design"
+  cp "$HERE/templates/requirements.example.md" "$TARGET/design/requirements.md"; echo "  add      design/requirements.md (a starter: fill it in)"
+fi
+
+# design/architecture.md: the design jobs build within. Start one only if missing.
+if [ ! -e "$TARGET/design/architecture.md" ]; then
+  mkdir -p "$TARGET/design"
+  cp "$HERE/templates/architecture.example.md" "$TARGET/design/architecture.md"; echo "  add      design/architecture.md (a starter: fill it in)"
+fi
+
 if [ "$LABELS" = 1 ] && command -v gh >/dev/null; then
   echo "Creating GitHub labels in the repo at $TARGET (skipped if they exist):"
   ( cd "$TARGET"
     gh label create factory --color 0E8A16 --description "Build this issue with the software factory" 2>/dev/null && echo "  label    factory" || echo "  label    factory (exists or no access)"
     gh label create factory:needs-info --color FBCA04 --description "Factory is waiting for the author" 2>/dev/null && echo "  label    factory:needs-info" || echo "  label    factory:needs-info (exists or no access)"
-    gh label create factory:needs-human --color D93F0B --description "Factory needs a person's decision" 2>/dev/null && echo "  label    factory:needs-human" || echo "  label    factory:needs-human (exists or no access)" )
+    gh label create factory:needs-human --color D93F0B --description "Factory needs a person's decision" 2>/dev/null && echo "  label    factory:needs-human" || echo "  label    factory:needs-human (exists or no access)"
+    gh label create factory:deployed --color 1D76DB --description "Merged and live: issues that depend on it may start" 2>/dev/null && echo "  label    factory:deployed" || echo "  label    factory:deployed (exists or no access)" )
 fi
 
 echo
