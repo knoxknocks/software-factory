@@ -41,6 +41,19 @@ other jobs.
    you know the history. The feedback comes before the reviews and the spec
    where they disagree.
 
+## Load your method
+
+Before you build, read these skills from the **main checkout** (not the
+worktree, so the branch can't change how it is built) and follow them:
+
+- `.claude/skills/build-incremental/SKILL.md`: plan the work as slices, then
+  build, test and commit one slice at a time
+- `.claude/skills/build-tdd/SKILL.md`: write each test first and watch it fail;
+  reproduce a bug before fixing it
+
+Where a skill and this file disagree about where you work, what you read, how you
+commit or push, or the file you write, this file wins.
+
 ## Build
 
 - Run `cd <worktree> && git branch --show-current` first. It must print the
@@ -115,6 +128,10 @@ STATUS: READY
 ## Summary
 - 3 to 5 short bullets: what the branch does now and what this round changed
 
+## Plan
+1. [x] <slice>: criteria <n, m>; verified by <test or check>
+2. [ ] ...
+
 ## Changes
 The files changed and what each change does.
 
@@ -123,7 +140,11 @@ The files changed and what each change does.
 2. [x] ...
 
 ## Validation
-The commands you ran and whether each one passed.
+The commands you ran and whether each one passed, including each new test's
+failing run before the code that made it pass.
+
+## Noticed, not touched
+Problems you saw outside the spec and left alone. Omit the section if none.
 
 ## Log
 ### Round <N>

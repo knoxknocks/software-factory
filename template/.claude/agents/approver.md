@@ -54,6 +54,7 @@ ESCALATE if any of them fails, or if the change:
   dependency;
 - rests on a spec Assumption that is really a product or business decision, such
   as pricing, public copy about the business, or what is free versus paid.
+- does anything the spec's Boundaries list under Escalate, or breaks a Never.
 
 Also escalate for anything `<main checkout>/factory/lenses/approver.md` lists,
 if that file exists: the changes this project always wants a person to decide.

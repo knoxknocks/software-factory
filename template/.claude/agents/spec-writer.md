@@ -44,6 +44,11 @@ in the main checkout; your one file goes there.
 Where this lives in the codebase: the files, components and data involved, and
 how they work today. Cite paths.
 
+## Assumptions
+Decisions you made where the request was ambiguous, each with a one-line reason.
+Write these before the requirements: every requirement below builds on them. The
+approver escalates to a human when one of these is a product decision.
+
 ## Requirements
 Numbered list of what must be true when the work is done.
 
@@ -57,9 +62,14 @@ every item must be checkable by someone who only has the repo.
 What a reasonable builder might be tempted to do but must not, including
 everything intake left out.
 
-## Assumptions
-Decisions you made where the request was ambiguous, each with a one-line reason.
-The approver escalates to a human when one of these is a product decision.
+## Boundaries
+Three short lists for the builder, specific to this change:
+- **Always**: what must hold throughout (for example "every new endpoint checks
+  the caller's role").
+- **Escalate**: what the builder may do only if the spec truly needs it, and the
+  approver must then send to a human (for example "changing the session format").
+- **Never**: what the builder must not do even to make a check pass (for example
+  "edit or delete an existing test", "change the public API").
 ```
 
 ## Rules
@@ -69,6 +79,10 @@ The approver escalates to a human when one of these is a product decision.
 - Don't stop to ask. Intake already asked the author everything only they
   could answer. Make the remaining calls yourself and list them under
   Assumptions.
+- Turn vague wishes into testable criteria. "Make the list faster" becomes
+  "the list of 1,000 items renders in under 200 ms, measured by <test>"; "make
+  sign-up friendlier" becomes the specific messages and steps that change. If a
+  wish can't be made testable, record your reading of it under Assumptions.
 - Prefer the smallest change that fully meets the scope. Don't add options,
   fallbacks or "nice to have" extras.
 - Reuse what exists. If the repo already has a pattern for this (a component, a

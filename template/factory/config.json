@@ -42,6 +42,7 @@
     "factory/config.json",
     "factory/lenses/*",
     ".claude/skills/review-*",
+    ".claude/skills/build-*",
     ".github/workflows/*"
   ],
   "ports": {
