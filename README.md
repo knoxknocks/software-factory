@@ -157,13 +157,13 @@ at pages; without it they review UI changes by reading the code.
  [you]    Merge on GitHub, then git pull                                 |
               |                                                          |
               v                                                          |
- [agent]  /architect files or updates the issues (on hold, no label)     |
-              |                                                          |
-              v                                                          |
  [you]    Design final? --- no, I'll edit it --> edit design/, push, ----+
               |                                  /architect rerun 001    |
               |           --- no, in words ----> /architect revise 001 --+
               | yes
+              v
+ [agent]  /architect files the issues (on hold, no label)
+              |
               v
  [you]    /architect release 001   (issues get the factory label)
               |
@@ -247,22 +247,10 @@ builder can build. Nothing is built until you release, in step 22.
     `git pull` brings the design into your `design/` folder. Always pull after
     merging, before you edit anything.
 
-18. **File the issues.**
-
-    ```
-    /architect
-    ```
-
-    It files one GitHub issue per plan entry, for example #2 to #11, linked by
-    `Depends on: #n` lines, without the `factory` label, so the builder ignores them.
-    See them with:
-
-    ```bash
-    gh issue list
-    ```
-
-19. **Refine it by hand**, if you want to word something yourself. Edit the files in
-    your repo like any others. For example, in `design/requirements.md` add:
+18. **Refine it by hand** (optional), if you want to word something yourself. Do it
+    now, before filing the issues, so they're filed from the design you want. If
+    you have nothing to change, skip to step 21. Edit the files in your repo like any
+    others. For example, in `design/requirements.md` add:
 
     ```markdown
     - F8: A user can delete their account, which deletes all their notes.
@@ -277,7 +265,7 @@ builder can build. Nothing is built until you release, in step 22.
     git push
     ```
 
-20. **Rerun the design around your edits**, optionally with a note:
+19. **Rerun the design around your edits**, optionally with a note:
 
     ```
     /architect rerun 001 account deletion must also delete the Cognito user
@@ -290,20 +278,32 @@ builder can build. Nothing is built until you release, in step 22.
     opens a new PR, for example #12. The agent never edits `design/requirements.md`
     itself; that file is yours.
 
-21. **Merge, pull and update the issues**, as in steps 17 and 18:
+20. **Merge and pull**, as in step 17:
 
     ```bash
     gh pr merge 12 --merge
     git pull
     ```
 
+    Repeat steps 16 to 20 until the requirements and the design are what you want.
+
+21. **File the issues.**
+
     ```
     /architect
     ```
 
-    This time it updates the issues to match the new plan: kept issues are updated
-    in place, new ones are filed, removed ones are closed. Repeat steps 16 to 21 until
-    the requirements and the design are what you want.
+    It files one GitHub issue per plan entry, for example #2 to #11, linked by
+    `Depends on: #n` lines, without the `factory` label, so the builder ignores them.
+    See them with:
+
+    ```bash
+    gh issue list
+    ```
+
+    If you change the design after this (steps 18 to 20, or
+    `/architect revise 001 <what to change>`), run `/architect` again after merging:
+    kept issues are updated in place, new ones are filed, removed ones are closed.
 
 22. **Release.**
 
